@@ -14,4 +14,6 @@ studio-shell = { path = "crates/shell" }
 gpui = { git = "https://github.com/peudomi/gpui.git" }
 gpui_platform = { git = "https://github.com/peudomi/gpui.git", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 gpui-base = { git = "https://github.com/peudomi/gpui.git" }
+gpui_tokio = { git = "https://github.com/peudomi/gpui.git" }
+reqwest_client = { git = "https://github.com/peudomi/gpui.git" }
 euclid = "0.22.14"

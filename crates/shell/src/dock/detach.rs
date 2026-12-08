@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Point,
-    Render, SharedString, Size, Styled, Subscription, TitlebarOptions, WeakEntity, Window,
+    Render, SharedString, Size, Styled, Subscription, Task, TitlebarOptions, WeakEntity, Window,
     WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
 use gpui_base::{
@@ -166,7 +166,7 @@ impl DetachedWindow {
         origin: Option<Point<Pixels>>,
         insert: bool,
         cx: &mut App,
-    ) -> Option<SpareWindow> {
+    ) -> Task<Option<SpareWindow>> {
         let title = panel_title(&panel, cx);
         let kind = AreaKind::Detached(zone);
         let home = match zone {
@@ -187,7 +187,7 @@ impl DetachedWindow {
 
         let adopted = Rc::new(Cell::new(insert));
         let state = state.clone();
-        let mut opened_area = None;
+        let view_adopted = adopted.clone();
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -201,8 +201,8 @@ impl DetachedWindow {
                 show: insert,
                 ..Default::default()
             },
-            |window, cx| {
-                let adopted = adopted.clone();
+            move |window, cx| {
+                let adopted = view_adopted;
                 let view = cx.new(|cx| {
                     let mut skin = None;
                     let area = cx.new(|cx| {
@@ -242,7 +242,6 @@ impl DetachedWindow {
                     }
                 });
                 let area = view.read(cx).area.clone();
-                opened_area = Some(area.downgrade());
                 window.on_move_loop_ended(cx, {
                     let state = state.clone();
                     move |window, cx| {
@@ -287,12 +286,15 @@ impl DetachedWindow {
                 view
             },
         );
-        let handle: AnyWindowHandle = opened.ok()?.into();
-        Some(SpareWindow {
-            handle,
-            area: opened_area?,
-            adopted,
-            zone,
+        cx.spawn(async move |cx| {
+            let handle = opened.await.ok()?;
+            let area = handle.read_with(cx, |view, _| view.area.downgrade()).ok()?;
+            Some(SpareWindow {
+                handle: handle.into(),
+                area,
+                adopted,
+                zone,
+            })
         })
     }
 
@@ -361,10 +363,17 @@ pub(crate) fn detach_panel(
     origin: Option<Point<Pixels>>,
     window: &mut Window,
     cx: &mut App,
-) -> Option<(AnyWindowHandle, WeakEntity<DockArea>)> {
-    let area = source_area.upgrade()?;
-    let entity = panel_entity(&panel)?;
-    let zone = zone_of(&panel, cx)?;
+    attached: impl FnOnce(AnyWindowHandle, WeakEntity<DockArea>, &mut App) + 'static,
+) {
+    let Some(area) = source_area.upgrade() else {
+        return;
+    };
+    let Some(entity) = panel_entity(&panel) else {
+        return;
+    };
+    let Some(zone) = zone_of(&panel, cx) else {
+        return;
+    };
     area.update(cx, |area, cx| area.remove_panel(entity, window, cx));
 
     let spare = {
@@ -375,29 +384,43 @@ pub(crate) fn detach_panel(
             .map(|at| spares.remove(at))
     };
     if let Some(spare) = spare {
-        if let Some(adopted) = fill_spare(state, &spare, panel.clone(), origin, cx) {
-            return Some(adopted);
+        if let Some((handle, area)) = fill_spare(state, &spare, panel.clone(), origin, cx) {
+            return attached(handle, area, cx);
         }
         let _ = spare
             .handle
             .update(cx, |_, window, _| window.remove_window());
     }
-    DetachedWindow::open(state, panel, zone, origin, true, cx).map(|spare| {
-        let _ = spare.handle.update(cx, |_, window, _| {
-            #[cfg(target_os = "macos")]
-            if let Some(cursor) = crate::mac::cursor_position() {
-                let origin = state.window_origin(cursor);
-                crate::mac::move_window_ref(
-                    crate::mac::window_ref(window),
-                    f32::from(origin.x),
-                    f32::from(origin.y),
-                );
+    state.tearing.set(true);
+    let opened = DetachedWindow::open(state, panel, zone, origin, true, cx);
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        let spare = opened.await;
+        state.tearing.set(false);
+        let Some(spare) = spare else {
+            return;
+        };
+        cx.update(|cx| {
+            if state.dragged.borrow().is_none() {
+                return;
             }
-            #[cfg(not(target_os = "macos"))]
-            window.start_window_move();
+            let _ = spare.handle.update(cx, |_, window, _| {
+                #[cfg(target_os = "macos")]
+                if let Some(cursor) = crate::mac::cursor_position() {
+                    let origin = state.window_origin(cursor);
+                    crate::mac::move_window_ref(
+                        crate::mac::window_ref(window),
+                        f32::from(origin.x),
+                        f32::from(origin.y),
+                    );
+                }
+                #[cfg(not(target_os = "macos"))]
+                window.start_window_move();
+            });
+            attached(spare.handle, spare.area, cx);
         });
-        (spare.handle, spare.area)
     })
+    .detach();
 }
 
 pub(crate) fn has_spare_for(state: &DragState, panel: &Arc<dyn PanelView>, cx: &App) -> bool {
@@ -414,10 +437,19 @@ pub(crate) fn prepare_spare(state: &DragState, panel: &Arc<dyn PanelView>, cx: &
     let Some(zone) = zone_of(panel, cx) else {
         return;
     };
-    if state.spares.borrow().iter().any(|spare| spare.zone == zone) {
+    if state.spares.borrow().iter().any(|spare| spare.zone == zone)
+        || state.spare_opening.replace(true)
+    {
         return;
     }
-    if let Some(spare) = DetachedWindow::open(state, panel.clone(), zone, None, false, cx) {
+    let opened = DetachedWindow::open(state, panel.clone(), zone, None, false, cx);
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        let spare = opened.await;
+        state.spare_opening.set(false);
+        let Some(spare) = spare else {
+            return;
+        };
         let _ = spare.handle.update(cx, |_, window, _| {
             conceal(window);
             // A window opened hidden keeps the size the platform picked at
@@ -426,7 +458,8 @@ pub(crate) fn prepare_spare(state: &DragState, panel: &Arc<dyn PanelView>, cx: &
             window.resize(WINDOW_SIZE);
         });
         state.spares.borrow_mut().push(spare);
-    }
+    })
+    .detach();
 }
 
 pub(crate) fn close_spares(state: &DragState, cx: &mut App) {

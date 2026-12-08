@@ -95,6 +95,8 @@ pub(crate) struct DragState {
     pub(crate) spares: Rc<RefCell<Vec<SpareWindow>>>,
     pub(crate) spares_used: Rc<Cell<u64>>,
     pub(crate) spare_pending: Rc<Cell<bool>>,
+    pub(crate) spare_opening: Rc<Cell<bool>>,
+    pub(crate) tearing: Rc<Cell<bool>>,
     pub(crate) grab: Rc<Cell<Grab>>,
 }
 
@@ -120,6 +122,8 @@ impl DragState {
             spares: Rc::new(RefCell::new(Vec::new())),
             spares_used: Rc::new(Cell::new(0)),
             spare_pending: Rc::new(Cell::new(false)),
+            spare_opening: Rc::new(Cell::new(false)),
+            tearing: Rc::new(Cell::new(false)),
             grab: Rc::new(Cell::new(Grab::default())),
         }
     }
@@ -521,6 +525,9 @@ impl DragState {
             self.window_dragged_at(handle, position, source_window, cx);
             return;
         }
+        if self.tearing.get() {
+            return;
+        }
         if payload.detached.borrow().is_some() {
             self.update_merge_target(&payload.view, attached, position, source_window, cx);
         }
@@ -555,19 +562,23 @@ impl DragState {
         self.move_chip(None, cx);
         let position = live_cursor(position);
         self.last_position.set(Some(position));
-        let torn_off = detach_panel(
+        let state = self.clone();
+        let drag = drag.clone();
+        detach_panel(
             self,
             &payload.source_area,
             payload.view.clone(),
             Some(position),
             source_window,
             cx,
+            move |handle, area, cx| {
+                *state.attached_window.borrow_mut() = Some(handle);
+                if let Some(payload) = drag.value().downcast_ref::<PanelDrag>() {
+                    *payload.detached.borrow_mut() = Some((handle, area));
+                }
+                state.start_drag_poll(cx);
+            },
         );
-        if let Some((handle, area)) = torn_off {
-            *self.attached_window.borrow_mut() = Some(handle);
-            *payload.detached.borrow_mut() = Some((handle, area));
-            self.start_drag_poll(cx);
-        }
     }
 
     pub(crate) fn finish_drag_preview(&self, cx: &mut App) {

@@ -395,6 +395,7 @@ mod native {
 #[cfg(target_os = "macos")]
 mod overlay {
     use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     use gpui::{
         AnyWindowHandle, App, AppContext, Bounds, Entity, Pixels, Point, Size,
@@ -411,6 +412,8 @@ mod overlay {
         native: Cell<usize>,
         visible: Cell<bool>,
         size: Cell<Size<Pixels>>,
+        building: Cell<bool>,
+        pending: RefCell<Option<ChipContent>>,
     }
 
     impl Chip {
@@ -421,13 +424,19 @@ mod overlay {
                 native: Cell::new(0),
                 visible: Cell::new(false),
                 size: Cell::new(size(px(96.), px(28.))),
+                building: Cell::new(false),
+                pending: RefCell::new(None),
             }
         }
 
         pub(crate) fn open(&self, _: &mut App) {}
 
-        pub(crate) fn prime(&self, content: ChipContent, cx: &mut App) {
-            self.build(cx);
+        pub(crate) fn prime(self: &Rc<Self>, content: ChipContent, cx: &mut App) {
+            if self.window.borrow().is_none() {
+                *self.pending.borrow_mut() = Some(content);
+                self.build(cx);
+                return;
+            }
             if content.size != self.size.get() {
                 self.size.set(content.size);
                 if let Some(window) = *self.window.borrow() {
@@ -475,15 +484,14 @@ mod overlay {
             self.window.borrow().map(|window| window.window_id())
         }
 
-        fn build(&self, cx: &mut App) {
-            if self.window.borrow().is_some() {
+        fn build(self: &Rc<Self>, cx: &mut App) {
+            if self.building.replace(true) {
                 return;
             }
             let bounds = Bounds {
                 origin: point(px(0.), px(0.)),
                 size: self.size.get(),
             };
-            let mut opened_view = None;
             let opened = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -496,29 +504,43 @@ mod overlay {
                     ..Default::default()
                 },
                 |_, cx| {
-                    let preview = cx.new(|_| DragPreview {
+                    cx.new(|_| DragPreview {
                         title: Default::default(),
-                    });
-                    opened_view = Some(preview.clone());
-                    preview
+                    })
                 },
             );
-            if let (Ok(handle), Some(view)) = (opened, opened_view) {
-                let handle: AnyWindowHandle = handle.into();
-                if let Ok(native) = handle.update(cx, |_, window, _| crate::mac::window_ref(window))
-                {
-                    self.native.set(native);
-                }
-                *self.window.borrow_mut() = Some(handle);
-                *self.view.borrow_mut() = Some(view);
-            }
+            let this = self.clone();
+            cx.spawn(async move |cx| {
+                let Ok(handle) = opened.await else {
+                    this.building.set(false);
+                    return;
+                };
+                cx.update(|cx| {
+                    let built = handle.update(cx, |_, window, cx| {
+                        (cx.entity(), crate::mac::window_ref(window))
+                    });
+                    let Ok((view, native)) = built else {
+                        this.building.set(false);
+                        return;
+                    };
+                    this.native.set(native);
+                    *this.window.borrow_mut() = Some(handle.into());
+                    *this.view.borrow_mut() = Some(view);
+                    let pending = this.pending.borrow_mut().take();
+                    if let Some(content) = pending {
+                        this.prime(content, cx);
+                    }
+                });
+            })
+            .detach();
         }
     }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 mod fallback {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     use gpui::{
         App, AppContext, Bounds, Entity, Pixels, Point, WindowBackgroundAppearance, WindowBounds,
@@ -532,6 +554,8 @@ mod fallback {
         window: RefCell<Option<gpui::AnyWindowHandle>>,
         view: RefCell<Option<Entity<DragPreview>>>,
         content: RefCell<Option<ChipContent>>,
+        opening: Cell<bool>,
+        wanted: Cell<bool>,
     }
 
     impl Chip {
@@ -540,6 +564,8 @@ mod fallback {
                 window: RefCell::new(None),
                 view: RefCell::new(None),
                 content: RefCell::new(None),
+                opening: Cell::new(false),
+                wanted: Cell::new(false),
             }
         }
 
@@ -556,7 +582,8 @@ mod fallback {
             *self.content.borrow_mut() = Some(content);
         }
 
-        pub(crate) fn show_at(&self, origin: Point<Pixels>, cx: &mut App) {
+        pub(crate) fn show_at(self: &Rc<Self>, origin: Point<Pixels>, cx: &mut App) {
+            self.wanted.set(true);
             if let Some(window) = *self.window.borrow() {
                 let _ = window.update(cx, |_, window, _| window.set_origin(origin));
                 return;
@@ -564,12 +591,14 @@ mod fallback {
             let Some(content) = self.content.borrow().clone() else {
                 return;
             };
+            if self.opening.replace(true) {
+                return;
+            }
             let bounds = Bounds {
                 origin,
                 size: content.size,
             };
             let title = content.title;
-            let mut opened_view = None;
             let opened = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -581,19 +610,32 @@ mod fallback {
                     window_background: WindowBackgroundAppearance::Transparent,
                     ..Default::default()
                 },
-                |_, cx| {
-                    let preview = cx.new(|_| DragPreview { title });
-                    opened_view = Some(preview.clone());
-                    preview
-                },
+                move |_, cx| cx.new(|_| DragPreview { title }),
             );
-            if let (Ok(handle), Some(view)) = (opened, opened_view) {
-                *self.window.borrow_mut() = Some(handle.into());
-                *self.view.borrow_mut() = Some(view);
-            }
+            let this = self.clone();
+            cx.spawn(async move |cx| {
+                let opened = opened.await;
+                this.opening.set(false);
+                let Ok(handle) = opened else {
+                    return;
+                };
+                cx.update(|cx| {
+                    if !this.wanted.get() {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        return;
+                    }
+                    let Ok(view) = handle.entity(cx) else {
+                        return;
+                    };
+                    *this.window.borrow_mut() = Some(handle.into());
+                    *this.view.borrow_mut() = Some(view);
+                });
+            })
+            .detach();
         }
 
         pub(crate) fn hide(&self, cx: &mut App) {
+            self.wanted.set(false);
             self.view.borrow_mut().take();
             if let Some(window) = self.window.borrow_mut().take() {
                 let _ = window.update(cx, |_, window, _| window.remove_window());

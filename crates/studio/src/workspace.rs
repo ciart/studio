@@ -2,8 +2,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription,
-    Window, WindowControlArea, div, px, white,
+    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowControlArea, div, px,
+    white,
 };
 use gpui_base::dock::{DockArea, DockEvent, DockLayout, DockPlacement};
 
@@ -14,13 +15,15 @@ use studio_shell::{
     theme::{colors, font, font_size},
 };
 
-use crate::panels::PanelKind;
+use crate::{auth, panels::PanelKind};
 
 pub struct Workspace {
     area: Entity<DockArea>,
     skin: Rc<DockSkin>,
     fullscreen: FullscreenTitlebar,
+    pending_sign_in: Option<(String, Task<()>)>,
     _drop_rules: Subscription,
+    _session: Subscription,
 }
 
 impl Workspace {
@@ -89,8 +92,39 @@ impl Workspace {
             area,
             skin,
             fullscreen: FullscreenTitlebar::default(),
+            pending_sign_in: None,
             _drop_rules,
+            _session: cx.observe_global::<auth::Session>(|_, cx| cx.notify()),
         }
+    }
+
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        if cx.has_global::<auth::Session>() {
+            return;
+        }
+        if let Some((url, _)) = &self.pending_sign_in {
+            return cx.open_url(url);
+        }
+        let pending = match auth::start() {
+            Ok(pending) => pending,
+            Err(error) => return eprintln!("로그인 시작 실패: {error:#}"),
+        };
+        let url = pending.authorize_url.clone();
+        cx.open_url(&url);
+        let task = cx.spawn(async move |this, cx| {
+            let result = pending.finish(cx).await;
+            let _ = this.update(cx, |this, cx| {
+                this.pending_sign_in = None;
+                match result {
+                    Ok(session) => auth::sign_in(session, cx),
+                    Err(error) => eprintln!("로그인 실패: {error:#}"),
+                }
+                cx.activate(true);
+                cx.notify();
+            });
+        });
+        self.pending_sign_in = Some((url, task));
+        cx.notify();
     }
 
     fn on_dock_event(
@@ -113,7 +147,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fullscreen.sync(window);
         #[cfg(target_os = "macos")]
         studio_shell::mac::attach_dock_buttons(window);
@@ -156,9 +190,23 @@ impl Render for Workspace {
                     .flex_none()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .px(px(12.))
                     .text_color(white())
-                    .child("Size: 128, 128 - Cursor: 13, 29"),
+                    .child("Size: 128, 128 - Cursor: 13, 29")
+                    .child(
+                        div()
+                            .id("account")
+                            .cursor_pointer()
+                            .child(if cx.has_global::<auth::Session>() {
+                                "로그인됨"
+                            } else if self.pending_sign_in.is_some() {
+                                "브라우저에서 로그인 중…"
+                            } else {
+                                "로그인"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),
+                    ),
             )
     }
 }
