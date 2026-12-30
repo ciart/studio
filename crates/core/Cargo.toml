@@ -7,3 +7,4 @@ authors.workspace = true
 
 [dependencies]
 euclid.workspace = true
+bytemuck.workspace = true

@@ -1,6 +1,10 @@
 mod assets;
 mod auth;
+mod documents;
+mod http;
 mod panels;
+mod shortcut;
+mod tools;
 mod workspace;
 
 use std::sync::Arc;
@@ -10,25 +14,19 @@ use gpui::{
     size,
 };
 use gpui_platform::application;
-use gpui_tokio::Tokio;
-use reqwest_client::ReqwestClient;
 
 use crate::{assets::Assets, workspace::Workspace};
 
 fn main() {
     application().with_assets(Assets).run(|cx: &mut App| {
         studio_shell::theme::install(cx);
-        gpui_tokio::init(cx);
-        let http_client = {
-            let _guard = Tokio::handle(cx).enter();
-            ReqwestClient::proxy_and_user_agent(
-                None,
-                concat!("Ciart Studio/", env!("CARGO_PKG_VERSION")),
-            )
-            .expect("HTTP 클라이언트 초기화 실패")
-        };
+        let http_client = http::Client::new(concat!("Ciart Studio/", env!("CARGO_PKG_VERSION")))
+            .expect("HTTP 클라이언트 초기화 실패");
         cx.set_http_client(Arc::new(http_client));
         auth::restore(cx);
+        documents::init(cx);
+        tools::init(cx);
+        shortcut::init(cx);
         let design = size(px(1512.), px(982.));
         let window_size = match cx.primary_display() {
             Some(display) => {

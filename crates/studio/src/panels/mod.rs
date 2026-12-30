@@ -5,6 +5,7 @@ mod project;
 mod timeline;
 
 pub use canvas::CanvasPanel;
+pub use timeline::TimelinePanel;
 
 use gpui::{App, AppContext as _, Entity, Hsla, SharedString};
 use studio_shell::{
@@ -62,8 +63,10 @@ impl PanelKind {
         match self {
             PanelKind::Canvas => PanelContent::View(cx.new(CanvasPanel::new).into()),
             PanelKind::Project => PanelContent::Stateless(project::project),
-            PanelKind::Timeline => PanelContent::Stateless(timeline::timeline),
-            PanelKind::ColorPicker => PanelContent::Stateless(color_picker::color_picker),
+            PanelKind::Timeline => PanelContent::View(cx.new(TimelinePanel::new).into()),
+            PanelKind::ColorPicker => {
+                PanelContent::View(cx.new(color_picker::ColorPickerPanel::new).into())
+            }
             PanelKind::Palette => PanelContent::Stateless(palette::palette),
         }
     }

@@ -5,15 +5,21 @@ const APP_NAME: &str = "Ciart Studio";
 const ICON_NAME: &str = "AppIcon";
 
 pub fn build() {
-    println!("cargo:rerun-if-changed=assets/{ICON_NAME}.ico");
+    // Non-release builds get the "dev" icon (translucent fill + outline) so they are easy to tell apart.
+    let icon_file = if env::var("PROFILE").as_deref() == Ok("release") {
+        format!("{ICON_NAME}.ico")
+    } else {
+        format!("{ICON_NAME}-dev.ico")
+    };
+    println!("cargo:rerun-if-changed=assets/{icon_file}");
     println!("cargo:rerun-if-changed=Cargo.toml");
 
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    let icon = manifest.join(format!("assets/{ICON_NAME}.ico"));
+    let icon = manifest.join(format!("assets/{icon_file}"));
     if !icon.is_file() {
-        println!("cargo:warning=missing assets/{ICON_NAME}.ico");
+        println!("cargo:warning=missing assets/{icon_file}");
         return;
     }
 

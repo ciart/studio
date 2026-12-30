@@ -8,12 +8,17 @@ version = "0.1.0"
 edition = "2024"
 authors = ["Pdom <peudomi@ciart.com>"]
 
+[profile.dev.package.studio-core]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 2
+
 [workspace.dependencies]
 studio-core = { path = "crates/core" }
 studio-shell = { path = "crates/shell" }
 gpui = { git = "https://github.com/peudomi/gpui.git" }
 gpui_platform = { git = "https://github.com/peudomi/gpui.git", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 gpui-base = { git = "https://github.com/peudomi/gpui.git" }
-gpui_tokio = { git = "https://github.com/peudomi/gpui.git" }
-reqwest_client = { git = "https://github.com/peudomi/gpui.git" }
 euclid = "0.22.14"
+bytemuck = { version = "1.25.2", features = ["derive"] }
