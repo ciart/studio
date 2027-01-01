@@ -9,6 +9,7 @@ pub use skin::DockSkin;
 
 use std::{
     cell::{Cell, RefCell},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -62,7 +63,12 @@ pub struct DockPanel {
     pub(crate) zone: PanelZone,
     content: PanelContent,
     focus_handle: FocusHandle,
+    confirm_close: Option<ConfirmClose>,
 }
+
+pub type CloseAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub type ConfirmClose = Rc<dyn Fn(CloseAction, &mut Window, &mut App)>;
 
 impl DockPanel {
     pub fn new(
@@ -80,7 +86,16 @@ impl DockPanel {
             zone,
             content,
             focus_handle: cx.focus_handle(),
+            confirm_close: None,
         })
+    }
+
+    pub fn set_confirm_close(&mut self, confirm: impl Fn(CloseAction, &mut Window, &mut App) + 'static) {
+        self.confirm_close = Some(Rc::new(confirm));
+    }
+
+    pub(crate) fn confirm_close(&self) -> Option<ConfirmClose> {
+        self.confirm_close.clone()
     }
 }
 
@@ -91,6 +106,10 @@ impl Panel for DockPanel {
 }
 
 impl EventEmitter<PanelEvent> for DockPanel {}
+
+pub struct PanelClosed;
+
+impl EventEmitter<PanelClosed> for DockPanel {}
 
 impl Focusable for DockPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {

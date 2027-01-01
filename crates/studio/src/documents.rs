@@ -1,15 +1,25 @@
-use std::num::NonZeroU32;
-
-use gpui::{App, AppContext as _, BorrowAppContext as _, Entity, EventEmitter, Global};
-use studio_core::{
-    document::{Document, DocumentEvent},
-    layer::{
-        Group, Layer, LayerKind,
-        raster::{RASTER_TILE_SIZE, Raster, RasterCel, RasterSpan},
-    },
-    pixel::Bgra8,
-    space::{DocumentSize, DocumentVector, TileGridPoint},
+use std::{
+    collections::HashMap,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
 };
+
+use anyhow::{Context as _, Result};
+
+use gpui::{App, AppContext as _, Entity, EntityId, EventEmitter, Global, actions};
+use studio_core::{
+    color_space::ColorSpace,
+    document::{Document, DocumentEvent},
+    operation::OperationKind,
+    layer::{
+        Layer, LayerKind,
+        raster::{AnyRaster, Raster, RasterCel, RasterSpan, RasterTile},
+    },
+    pixel::{Bgra8, Bgra16, Color, Depth},
+    space::DocumentSize,
+};
+
+actions!(studio, [Undo, Redo]);
 
 pub struct DocumentChanged(pub DocumentEvent);
 
@@ -20,8 +30,9 @@ pub fn edit_document<R>(
     cx: &mut App,
     edit: impl FnOnce(&mut Document) -> R,
 ) -> R {
-    document.update(cx, |document, cx| {
+    let (result, outbox) = document.update(cx, |document, cx| {
         let result = edit(document);
+        let outbox = document.take_outbox();
         let events = document.take_events();
         if !events.is_empty() {
             for event in events {
@@ -29,13 +40,18 @@ pub fn edit_document<R>(
             }
             cx.notify();
         }
-        result
-    })
+        (result, outbox)
+    });
+    if !outbox.is_empty() {
+        crate::room::forward(document, outbox, cx);
+    }
+    result
 }
 
 pub struct DocumentManager {
     documents: Vec<Entity<Document>>,
     active: Option<Entity<Document>>,
+    paths: HashMap<EntityId, PathBuf>,
 }
 
 impl Global for DocumentManager {}
@@ -49,11 +65,29 @@ impl DocumentManager {
         document
     }
 
+    pub fn open_file(&mut self, document: Document, path: PathBuf, cx: &mut App) -> Entity<Document> {
+        let document = self.open(document, cx);
+        self.paths.insert(document.entity_id(), path);
+        document
+    }
+
+    pub fn find_file(&self, path: &Path) -> Option<Entity<Document>> {
+        self.documents
+            .iter()
+            .find(|document| self.paths.get(&document.entity_id()).is_some_and(|open| open == path))
+            .cloned()
+    }
+
     pub fn close(&mut self, document: &Entity<Document>) {
+        self.paths.remove(&document.entity_id());
         self.documents.retain(|open| open != document);
         if self.active.as_ref() == Some(document) {
             self.active = self.documents.last().cloned();
         }
+    }
+
+    pub fn path(&self, document: &Entity<Document>) -> Option<PathBuf> {
+        self.paths.get(&document.entity_id()).cloned()
     }
 
     pub fn documents(&self) -> &[Entity<Document>] {
@@ -75,71 +109,78 @@ pub fn init(cx: &mut App) {
     cx.set_global(DocumentManager {
         documents: Vec::new(),
         active: None,
+        paths: HashMap::new(),
     });
-    cx.update_global(|manager: &mut DocumentManager, cx| {
-        manager.open(demo_document(), cx);
-    });
+    cx.on_action(|_: &Undo, cx| submit_to_active(OperationKind::Undo, cx));
+    cx.on_action(|_: &Redo, cx| submit_to_active(OperationKind::Redo, cx));
 }
 
-fn demo_document() -> Document {
-    let mut document = Document::new("Demo".into(), DocumentSize::new(2000, 1500));
-    document.set_frame_count(3);
-
-    let mut base = Raster::new(Vec::new());
-    for frame in 0..3 {
-        let mut cel = RasterCel::new();
-        for y in 120..900 {
-            for x in 120..1000 {
-                let pixel = Bgra8 {
-                    b: ((y - 120) * 255 / 780) as u8,
-                    g: 96,
-                    r: ((x - 120) * 255 / 880) as u8,
-                    a: 255,
-                };
-                put_pixel(&mut cel, x, y, pixel);
-            }
-        }
-        let (centre_x, centre_y, radius) = (1450, 450 + 300 * frame, 350);
-        for y in centre_y - radius..centre_y + radius {
-            for x in centre_x - radius..centre_x + radius {
-                let (dx, dy) = (x - centre_x, y - centre_y);
-                if dx * dx + dy * dy <= radius * radius {
-                    put_pixel(&mut cel, x, y, Bgra8 { b: 40, g: 200, r: 250, a: 128 });
-                }
-            }
-        }
-        base.push_span(RasterSpan::new(NonZeroU32::MIN, Some(cel)));
+fn submit_to_active(kind: OperationKind, cx: &mut App) {
+    if let Some(document) = cx.global::<DocumentManager>().active() {
+        edit_document(&document, cx, |document| document.submit(kind));
     }
-    document.add_layer(Layer::new("A".into(), LayerKind::Raster(base)), None, 0);
+}
 
-    let group = document.add_layer(
-        Layer::new("Group".into(), LayerKind::Group(Group::new())),
+pub fn blank_document(title: String, size: DocumentSize, color_space: ColorSpace, depth: Depth, ppi: f64) -> Document {
+    let mut builder = Document::builder(title, size);
+    builder.set_color_space(color_space);
+    builder.set_depth(depth);
+    builder.set_ppi(ppi);
+    let raster = AnyRaster::empty(depth, NonZeroU32::MIN);
+    let layer = builder.add_layer(
+        Layer::new("Layer 1".into(), LayerKind::Raster(raster)),
         None,
-        1,
+        0,
     );
-    let mut overlay = RasterCel::new();
-    overlay.set_offset(DocumentVector::new(37, 21));
-    for y in 600..1300 {
-        for x in 300..1500 {
-            put_pixel(&mut overlay, x, y, Bgra8 { b: 220, g: 120, r: 30, a: 255 });
-        }
+    let mut document = builder.build();
+    if let Some(layer) = layer {
+        document.set_active_layer(layer);
     }
-    let overlay = Raster::new(vec![
-        RasterSpan::new(NonZeroU32::MIN, None),
-        RasterSpan::new(NonZeroU32::new(2).unwrap(), Some(overlay)),
-    ]);
-    let mut layer = Layer::new("B".into(), LayerKind::Raster(overlay));
-    layer.set_opacity(180);
-    if let Some(overlay) = document.add_layer(layer, group, 0) {
-        document.set_active_layer(overlay);
-    }
-
     document
 }
 
-fn put_pixel(raster: &mut RasterCel<Bgra8>, x: i32, y: i32, pixel: Bgra8) {
-    let size = RASTER_TILE_SIZE as i32;
-    let tile = TileGridPoint::new(x.div_euclid(size), y.div_euclid(size));
-    let index = (y.rem_euclid(size) * size + x.rem_euclid(size)) as usize;
-    raster.pixels_mut(tile)[index] = pixel;
+fn tiles_raster<P: Color>(tiles: Vec<crate::image_tiles::Tile>) -> AnyRaster {
+    let mut cel = RasterCel::<P>::new();
+    for (point, pixels) in tiles {
+        if let Some(pixels) = P::from_tile_pixels(&pixels) {
+            cel.set_tile(point, RasterTile::Pixels(pixels));
+        }
+    }
+    Raster::new(vec![RasterSpan::new(NonZeroU32::MIN, Some(cel))]).into()
+}
+
+pub fn image_document(path: &Path) -> Result<Document> {
+    let file = std::fs::File::open(path).with_context(|| format!("{} 열기 실패", path.display()))?;
+    let decoded = crate::image_tiles::decode(
+        std::io::BufReader::new(file),
+        image::ImageFormat::from_path(path).ok(),
+        true,
+        true,
+        None,
+    )
+    .with_context(|| format!("{} 읽기 실패", path.display()))?;
+    let title = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled".into());
+    let mut builder = Document::builder(title, DocumentSize::new(decoded.width, decoded.height));
+    builder.set_color_space(decoded.color_space);
+    builder.set_depth(decoded.depth);
+    if let Some(ppi) = crate::unit::png_ppi(path) {
+        builder.set_ppi(ppi);
+    }
+    let raster = match decoded.depth {
+        Depth::Eight => tiles_raster::<Bgra8>(decoded.tiles),
+        Depth::Sixteen => tiles_raster::<Bgra16>(decoded.tiles),
+    };
+    let layer_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Layer 1".into());
+    let layer = builder.add_layer(Layer::new(layer_name, LayerKind::Raster(raster)), None, 0);
+    let mut document = builder.build();
+    if let Some(layer) = layer {
+        document.set_active_layer(layer);
+    }
+    Ok(document)
 }

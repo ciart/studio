@@ -6,6 +6,9 @@ use crate::{
 };
 
 pub mod brush;
+pub mod eyedropper;
+pub mod liquify;
+pub mod stabiliser;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolSample {
@@ -14,6 +17,8 @@ pub struct ToolSample {
     pub tilt: Option<Vector2D<f32, DocumentSpace>>,
     pub rotation: Option<f32>,
     pub timestamp: f64,
+    pub view_scale: f64,
+    pub pending: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +49,7 @@ pub enum ToolEvent {
         samples: Vec<ToolSample>,
         predicted: Vec<ToolSample>,
     },
+    Revise(Vec<(u64, ToolSample)>),
     End,
     Cancel,
     Leave,

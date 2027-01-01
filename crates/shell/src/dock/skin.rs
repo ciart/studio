@@ -6,9 +6,10 @@ use std::{
 
 use gpui::{
     AnyElement, AnyView, AnyWindowHandle, App, Axis, Bounds, DispatchPhase, Div, DragMoveEvent,
-    Entity, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window,
-    canvas, div, prelude::*, px, transparent_black,
+    Entity, HitboxBehavior, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Stateful, StatefulInteractiveElement, Styled,
+    TouchDragEvent, TouchPhase, WeakEntity, Window, canvas, div, point, prelude::*, px,
+    transparent_black,
 };
 use gpui_base::{
     ElementExt, Placement,
@@ -20,7 +21,7 @@ use gpui_base::{
 };
 
 use super::{
-    AreaKind, PanelDrag, PanelZone, TAB_HEIGHT, TITLEBAR_HEIGHT, TRAFFIC_LIGHT_PAD,
+    AreaKind, CloseAction, DockPanel, PanelClosed, PanelDrag, PanelZone, TAB_HEIGHT, TITLEBAR_HEIGHT, TRAFFIC_LIGHT_PAD,
     detach::{living_source, transfer_panel},
     drag::{AreaEntry, DragState, Grab, MergeSpot},
     util::{
@@ -33,6 +34,11 @@ use crate::{
     theme::{GAP, colors, drop_target, font, font_size, radius},
     widgets::{empty_hint, icon},
 };
+
+#[cfg(target_os = "ios")]
+const TOUCH_RESIZE_REACH: Option<f32> = Some(10.);
+#[cfg(not(target_os = "ios"))]
+const TOUCH_RESIZE_REACH: Option<f32> = None;
 
 #[derive(Clone)]
 pub struct DockSkin {
@@ -256,6 +262,8 @@ impl DockSkin {
 
     fn render_resize_strip(&self, dock: &DockContext) -> impl IntoElement {
         let placement = dock.placement();
+        let touch_dock = dock.clone();
+        let touch_resizing = self.resizing.clone();
         let dock = dock.clone();
         let resizing = self.resizing.clone();
 
@@ -282,6 +290,48 @@ impl DockSkin {
                 cx.stop_propagation();
                 *resizing.borrow_mut() = Some(dock.clone());
             })
+            .child(
+                canvas(
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, _| {
+                        let dock = touch_dock.clone();
+                        let resizing = touch_resizing.clone();
+                        let reach = TOUCH_RESIZE_REACH.filter(|_| dock.is_open()).map(|reach| {
+                            let reach = px(reach);
+                            match placement {
+                                DockPlacement::Bottom => Bounds::from_corners(
+                                    point(bounds.left(), bounds.top() - reach),
+                                    point(bounds.right(), bounds.top() + reach),
+                                ),
+                                DockPlacement::Right => Bounds::from_corners(
+                                    point(bounds.left() - reach, bounds.top()),
+                                    point(bounds.left() + reach, bounds.bottom()),
+                                ),
+                                _ => Bounds::from_corners(
+                                    point(bounds.right() - reach, bounds.top()),
+                                    point(bounds.right() + reach, bounds.bottom()),
+                                ),
+                            }
+                        });
+                        window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                            let reached =
+                                reach.is_some_and(|reach| reach.contains(&event.start_position));
+                            if phase != DispatchPhase::Bubble
+                                || event.phase != TouchPhase::Started
+                                || window.default_prevented()
+                                || !(reached || hitbox.is_hovered(window))
+                            {
+                                return;
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            *resizing.borrow_mut() = Some(dock.clone());
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
     }
 
     fn render_empty_dock(&self, placement: DockPlacement) -> impl IntoElement {
@@ -411,6 +461,27 @@ impl DockAreaRenderer for DockSkin {
                         window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                             if phase == DispatchPhase::Bubble {
                                 drag.pointer_moved(window, cx);
+                            }
+                        });
+                        let touching = finished.clone();
+                        window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble {
+                                return;
+                            }
+                            match event.phase {
+                                TouchPhase::Started => {}
+                                TouchPhase::Moved => {
+                                    let dock = touching.borrow().clone();
+                                    if let Some(dock) = dock {
+                                        dock.resize_to(event.position, window, cx);
+                                    }
+                                }
+                                TouchPhase::Ended | TouchPhase::Cancelled => {
+                                    let dock = touching.borrow_mut().take();
+                                    if let Some(dock) = dock {
+                                        dock.end_resize(window, cx);
+                                    }
+                                }
                             }
                         });
                         let finished = finished.clone();
@@ -781,12 +852,54 @@ impl TabGroupRenderer for DockSkin {
                                 })
                                 .child(title.clone())
                                 .when(!in_dock, |this| {
-                                    this.child(icon(
-                                        "icons/close_small.svg",
-                                        20.,
-                                        20.,
-                                        colors().foreground,
-                                    ))
+                                    this.child(
+                                        div()
+                                            .id(("tab-close", ix))
+                                            .flex()
+                                            .items_center()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click({
+                                                let group = group.clone();
+                                                let view = panel.view();
+                                                move |_, window, cx| {
+                                                    cx.stop_propagation();
+                                                    if !group.is_panel_closable(panel_id, cx) {
+                                                        return;
+                                                    }
+                                                    let panel = view.clone().downcast::<DockPanel>().ok();
+                                                    let origin = window.window_handle();
+                                                    let close: CloseAction = Rc::new({
+                                                        let group = group.clone();
+                                                        let panel = panel.clone();
+                                                        move |window, cx| {
+                                                            let run = |window: &mut Window, cx: &mut App| {
+                                                                group.close(panel_id, window, cx);
+                                                                if let Some(panel) = &panel {
+                                                                    panel.update(cx, |_, cx| cx.emit(PanelClosed));
+                                                                }
+                                                            };
+                                                            if window.window_handle() == origin {
+                                                                run(window, cx);
+                                                            } else {
+                                                                origin.update(cx, |_, window, cx| run(window, cx)).ok();
+                                                            }
+                                                        }
+                                                    });
+                                                    match panel.and_then(|panel| panel.read(cx).confirm_close()) {
+                                                        Some(confirm) => confirm(close, window, cx),
+                                                        None => close(window, cx),
+                                                    }
+                                                }
+                                            })
+                                            .child(icon(
+                                                "icons/close_small.svg",
+                                                20.,
+                                                20.,
+                                                colors().foreground,
+                                            )),
+                                    )
                                 }),
                         )
                         .when_some(caret, |this, before| this.child(drop_caret(before)))

@@ -1,17 +1,35 @@
 use crate::{
-    layer::{blend::BlendMode, raster::Raster},
+    layer::{
+        adjustment::AdjustmentLayer,
+        blend::BlendMode,
+        effects::{EffectState, LayerEffects},
+        raster::AnyRaster,
+    },
     pixel::Bgra8,
 };
 
+pub mod adjustment;
 pub mod blend;
+pub mod effects;
+pub mod mask;
 pub mod raster;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub use mask::LayerMask;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct LayerId(pub u64);
 
 impl LayerId {
     pub fn new(participant: u32, sequence: u32) -> Self {
         Self((participant as u64) << 32 | sequence as u64)
+    }
+
+    pub fn participant(self) -> u32 {
+        (self.0 >> 32) as u32
+    }
+
+    pub fn sequence(self) -> u32 {
+        self.0 as u32
     }
 }
 
@@ -22,7 +40,9 @@ pub struct Layer {
     opacity: u8,
     blend_mode: BlendMode,
     is_clipped: bool,
+    mask: Option<LayerMask>,
     kind: LayerKind,
+    effects: Option<Box<EffectState>>,
 }
 
 impl Layer {
@@ -34,8 +54,31 @@ impl Layer {
             opacity: 255,
             blend_mode: BlendMode::Normal,
             is_clipped: false,
+            mask: None,
             kind,
+            effects: None,
         }
+    }
+
+    pub fn with_mask(mut self, mask: LayerMask) -> Self {
+        self.mask = Some(mask);
+        self
+    }
+
+    pub fn mask(&self) -> Option<&LayerMask> {
+        self.mask.as_ref()
+    }
+
+    pub(crate) fn mask_mut(&mut self) -> Option<&mut LayerMask> {
+        self.mask.as_mut()
+    }
+
+    pub fn active_mask(&self) -> Option<&LayerMask> {
+        self.mask.as_ref().filter(|mask| mask.is_enabled())
+    }
+
+    pub(crate) fn replace_mask(&mut self, mask: Option<LayerMask>) -> Option<LayerMask> {
+        std::mem::replace(&mut self.mask, mask)
     }
 
     pub fn name(&self) -> &str {
@@ -86,6 +129,37 @@ impl Layer {
         self.is_clipped = is_clipped;
     }
 
+    pub fn effects(&self) -> Option<&LayerEffects> {
+        self.effects.as_deref().map(EffectState::settings)
+    }
+
+    pub(crate) fn effect_state(&self) -> Option<&EffectState> {
+        self.effects.as_deref()
+    }
+
+    pub(crate) fn effect_state_mut(&mut self) -> Option<&mut EffectState> {
+        self.effects.as_deref_mut()
+    }
+
+    pub(crate) fn active_effects(&self) -> Option<&EffectState> {
+        self.effects
+            .as_deref()
+            .filter(|state| state.settings().is_active() && !matches!(self.kind, LayerKind::Adjustment(_)))
+    }
+
+    pub fn fill_opacity(&self) -> u8 {
+        self.effects().map_or(255, |effects| effects.fill_opacity)
+    }
+
+    pub fn set_effects(&mut self, effects: LayerEffects) {
+        self.effects = (!effects.is_empty()).then(|| Box::new(EffectState::new(effects)));
+    }
+
+    pub fn with_effects(mut self, effects: LayerEffects) -> Self {
+        self.set_effects(effects);
+        self
+    }
+
     pub fn kind(&self) -> &LayerKind {
         &self.kind
     }
@@ -96,9 +170,10 @@ impl Layer {
 }
 
 pub enum LayerKind {
-    Raster(Raster<Bgra8>),
+    Raster(AnyRaster),
     Group(Group),
     Solid(Bgra8),
+    Adjustment(AdjustmentLayer),
 }
 
 pub struct Group {

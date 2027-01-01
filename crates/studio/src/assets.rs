@@ -12,10 +12,12 @@ macro_rules! bundled {
 
 const FILES: &[(&str, &[u8])] = bundled![
     "icons/close_small.svg",
+    "icons/eraser.svg",
     "icons/eye.svg",
     "icons/eye_off.svg",
     "icons/lock.svg",
     "icons/more_horiz.svg",
+    "icons/pencil.svg",
     "icons/play_arrow.svg",
     "icons/plus.svg",
     "icons/unlock.svg",

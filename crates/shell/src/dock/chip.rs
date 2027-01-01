@@ -585,7 +585,9 @@ mod fallback {
         pub(crate) fn show_at(self: &Rc<Self>, origin: Point<Pixels>, cx: &mut App) {
             self.wanted.set(true);
             if let Some(window) = *self.window.borrow() {
-                let _ = window.update(cx, |_, window, _| window.set_origin(origin));
+                let _ = window.update(cx, |_, window, _| {
+                    window.set_bounds(gpui::Bounds::new(origin, window.bounds().size), None)
+                });
                 return;
             }
             let Some(content) = self.content.borrow().clone() else {

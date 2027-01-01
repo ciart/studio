@@ -132,7 +132,7 @@ fn conceal(_: &Window) {}
 
 #[cfg(not(target_os = "windows"))]
 fn reveal(window: &mut Window, origin: Point<Pixels>) {
-    window.set_origin(origin);
+    window.set_bounds(Bounds::new(origin, window.bounds().size), None);
 }
 
 pub(crate) struct SpareWindow {

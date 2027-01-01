@@ -9,8 +9,9 @@ const ICON_NAME: &str = "AppIcon";
 fn profile_dir(out_dir: &Path) -> PathBuf {
     out_dir
         .ancestors()
-        .nth(3)
-        .expect("OUT_DIR should live under target/<profile>/build/<pkg>/out")
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .expect("OUT_DIR should live under target/<profile>/build")
         .to_path_buf()
 }
 

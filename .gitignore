@@ -95,3 +95,6 @@ $RECYCLE.BIN/
 
 # Local-only dependency overrides
 .cargo/
+
+# Wrangler local state and cache
+.wrangler/

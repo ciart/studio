@@ -14,7 +14,7 @@ use tokio::task::AbortHandle;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -24,9 +24,22 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+pub(crate) fn tls(alpn: &[&[u8]]) -> anyhow::Result<std::sync::Arc<rustls::ClientConfig>> {
+    use rustls_platform_verifier::BuilderVerifierExt as _;
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
+    Ok(std::sync::Arc::new(config))
+}
+
 pub struct Client {
     headers: HeaderMap,
     user_agent: HeaderValue,
+    tls: std::sync::Arc<rustls::ClientConfig>,
     clients: Mutex<HashMap<Option<RedirectPolicy>, reqwest::Client>>,
 }
 
@@ -39,6 +52,7 @@ impl Client {
         let client = Self {
             headers,
             user_agent,
+            tls: tls(&[b"h2", b"http/1.1"])?,
             clients: Mutex::default(),
         };
         client.client(None)?;
@@ -57,7 +71,7 @@ impl Client {
             Some(RedirectPolicy::FollowAll) => redirect::Policy::limited(100),
         };
         let client = reqwest::Client::builder()
-            .use_rustls_tls()
+            .use_preconfigured_tls((*self.tls).clone())
             .connect_timeout(Duration::from_secs(10))
             .tcp_keepalive(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(30))

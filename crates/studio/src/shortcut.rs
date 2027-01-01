@@ -8,11 +8,38 @@ use gpui::{
 };
 use serde_json::Value;
 
-use crate::tools::ToolManager;
+use crate::{
+    clipboard::{CopyPixels, PastePixels},
+    documents::{Redo, Undo},
+    file::{NewDocument, OpenFile, Quit},
+    tools::ToolManager,
+};
 
 actions!(
     studio,
-    [ZoomIn, ZoomOut, ActualSize, BrushTool, HandTool, SwapColors, ToggleTransparent]
+    [
+        ZoomIn,
+        ZoomOut,
+        ActualSize,
+        BrushTool,
+        EraserTool,
+        EyedropperTool,
+        ZoomTool,
+        RotateTool,
+        HandTool,
+        MoveTool,
+        SelectTool,
+        FillTool,
+        TransformTool,
+        LiquifyTool,
+        SymmetryTool,
+        ToggleSymmetry,
+        Deselect,
+        ApplyTransform,
+        CancelTransform,
+        SwapColors,
+        ToggleTransparent
+    ]
 );
 
 pub const CANVAS: &str = "Canvas";
@@ -29,6 +56,7 @@ pub enum Trigger {
     Keystroke(Keystroke),
     Modifiers(Modifiers),
     PenBarrel,
+    PenEraser,
     MouseButton(MouseButton),
 }
 
@@ -44,6 +72,8 @@ pub enum ShortcutTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoldTarget {
     Pan,
+    Eyedropper,
+    Eraser,
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +162,25 @@ impl ShortcutManager {
     pub fn mouse_up(button: MouseButton, cx: &mut App) -> bool {
         cx.update_global(|this: &mut Self, cx| {
             this.release(|trigger| *trigger == Trigger::MouseButton(button), cx)
+        })
+    }
+
+    pub fn pen_eraser(context: &str, active: bool, cx: &mut App) {
+        cx.update_global(|this: &mut Self, cx| {
+            let pressed = this
+                .pressed
+                .iter()
+                .any(|(trigger, _)| *trigger == Trigger::PenEraser);
+            if active == pressed {
+                return;
+            }
+            if !active {
+                this.release(|trigger| *trigger == Trigger::PenEraser, cx);
+            } else if let Some((trigger, target)) =
+                this.hold(context, |trigger| *trigger == Trigger::PenEraser)
+            {
+                this.press(trigger, target, cx);
+            }
         })
     }
 
@@ -227,16 +276,41 @@ pub fn init(cx: &mut App) {
     cx.on_keyboard_layout_change(apply).detach();
 }
 
+pub fn reload(cx: &mut App) {
+    let (shortcuts, invalid) = load(cx);
+    let manager = cx.global_mut::<ShortcutManager>();
+    manager.shortcuts = shortcuts;
+    manager.invalid = invalid;
+    manager.pressed.clear();
+    apply(cx);
+}
+
 fn defaults(os: OperatingSystem) -> Vec<Shortcut> {
     let pan = ShortcutTarget::Hold(HoldTarget::Pan);
     [
         ("space", pan.clone()),
         ("mouse-middle", pan),
+        ("alt", ShortcutTarget::Hold(HoldTarget::Eyedropper)),
+        ("pen-eraser", ShortcutTarget::Hold(HoldTarget::Eraser)),
         ("secondary-=", command(ZoomIn::name_for_type())),
         ("secondary--", command(ZoomOut::name_for_type())),
         ("secondary-0", command(ActualSize::name_for_type())),
         ("b", command(BrushTool::name_for_type())),
+        ("e", command(EraserTool::name_for_type())),
+        ("i", command(EyedropperTool::name_for_type())),
+        ("z", command(ZoomTool::name_for_type())),
+        ("r", command(RotateTool::name_for_type())),
         ("h", command(HandTool::name_for_type())),
+        ("v", command(MoveTool::name_for_type())),
+        ("m", command(SelectTool::name_for_type())),
+        ("g", command(FillTool::name_for_type())),
+        ("secondary-t", command(TransformTool::name_for_type())),
+        ("w", command(LiquifyTool::name_for_type())),
+        ("u", command(SymmetryTool::name_for_type())),
+        ("shift-u", command(ToggleSymmetry::name_for_type())),
+        ("secondary-d", command(Deselect::name_for_type())),
+        ("enter", command(ApplyTransform::name_for_type())),
+        ("escape", command(CancelTransform::name_for_type())),
         ("x", command(SwapColors::name_for_type())),
         ("c", command(ToggleTransparent::name_for_type())),
     ]
@@ -246,6 +320,24 @@ fn defaults(os: OperatingSystem) -> Vec<Shortcut> {
         target,
         context: Some(CANVAS.into()),
     })
+    .chain(
+        [
+            ("secondary-n", command(NewDocument::name_for_type())),
+            ("secondary-o", command(OpenFile::name_for_type())),
+            ("secondary-z", command(Undo::name_for_type())),
+            ("secondary-shift-z", command(Redo::name_for_type())),
+            ("secondary-c", command(CopyPixels::name_for_type())),
+            ("secondary-v", command(PastePixels::name_for_type())),
+            ("cmd-q", command(Quit::name_for_type())),
+        ]
+        .into_iter()
+        .filter(|(trigger, _)| os == OperatingSystem::Mac || !trigger.starts_with("cmd-"))
+        .map(|(trigger, target)| Shortcut {
+            trigger: parse_trigger(trigger, os).expect("default shortcut"),
+            target,
+            context: None,
+        }),
+    )
     .collect()
 }
 
@@ -381,6 +473,8 @@ fn parse_entry(
         Value::Object(fields) if fields.len() == 1 => {
             match fields.get("hold").and_then(Value::as_str) {
                 Some("pan") => Some(ShortcutTarget::Hold(HoldTarget::Pan)),
+                Some("eyedropper") => Some(ShortcutTarget::Hold(HoldTarget::Eyedropper)),
+                Some("eraser") => Some(ShortcutTarget::Hold(HoldTarget::Eraser)),
                 Some(other) => return Err(format!("unknown hold target {other}").into()),
                 None => return Err("expected {\"hold\": target}".into()),
             }
@@ -400,6 +494,7 @@ fn parse_entry(
 fn parse_trigger(source: &str, os: OperatingSystem) -> Result<Trigger, SharedString> {
     let button = match source {
         "pen-barrel" => return Ok(Trigger::PenBarrel),
+        "pen-eraser" => return Ok(Trigger::PenEraser),
         "mouse-left" => MouseButton::Left,
         "mouse-right" => MouseButton::Right,
         "mouse-middle" => MouseButton::Middle,

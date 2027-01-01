@@ -1,115 +1,26 @@
+use std::collections::VecDeque;
+
 use crate::{
+    brush::BrushSettings,
     document::Document,
-    space::DocumentPoint,
+    layer::Layer,
+    operation::{OperationKind, StrokeOperation, StrokeSample},
     stroke::StrokeColor,
-    tool::{Tool, ToolEvent, ToolResponse, ToolSample},
+    tool::{
+        Tool, ToolEvent, ToolResponse, ToolSample,
+        stabiliser::{Stabiliser, StabiliserSettings},
+    },
 };
-
-#[derive(Clone, Copy, PartialEq)]
-pub struct BrushSettings {
-    pub size: f64,
-    pub hardness: f32,
-    pub opacity: f32,
-    pub flow: f32,
-    pub spacing: f64,
-}
-
-impl Default for BrushSettings {
-    fn default() -> Self {
-        Self {
-            size: 12.,
-            hardness: 1.,
-            opacity: 1.,
-            flow: 1.,
-            spacing: 0.1,
-        }
-    }
-}
-
-impl BrushSettings {
-    fn diameter(&self, pressure: f32) -> f64 {
-        (self.size * pressure as f64).max(1.)
-    }
-
-    fn step(&self, pressure: f32) -> f64 {
-        (self.diameter(pressure) * self.spacing).max(0.5)
-    }
-
-    fn advance(
-        &self,
-        stroke: &mut Stroke,
-        position: DocumentPoint,
-        target: f32,
-        mut stamp: impl FnMut(&Dab),
-    ) {
-        let delta = position - stroke.last;
-        let length = delta.length();
-        if length > 0. {
-            let mut travelled = 0.;
-            while stroke.until_next <= length - travelled {
-                travelled += stroke.until_next;
-                let t = travelled / length;
-                let pressure = stroke.pressure + (target - stroke.pressure) * t as f32;
-                stamp(&self.dab(stroke.last + delta * t, pressure));
-                stroke.until_next = self.step(pressure);
-            }
-            stroke.until_next -= length - travelled;
-        }
-        stroke.last = position;
-        stroke.pressure = target;
-    }
-
-    fn dab(&self, center: DocumentPoint, pressure: f32) -> Dab {
-        Dab {
-            center,
-            radius: (self.diameter(pressure) / 2.) as f32,
-            hardness: self.hardness.clamp(0., 1.),
-            alpha: (self.flow * pressure).clamp(0., 1.),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub struct Dab {
-    pub center: DocumentPoint,
-    pub radius: f32,
-    pub hardness: f32,
-    pub alpha: f32,
-}
-
-impl Dab {
-    pub(crate) fn reach(&self) -> f64 {
-        self.radius as f64 + 1.
-    }
-
-    pub(crate) fn coverage(&self, dx: f32, dy: f32) -> u16 {
-        let distance = (dx * dx + dy * dy).sqrt();
-        let edge = (self.radius + 0.5 - distance).clamp(0., 1.);
-        if edge == 0. {
-            return 0;
-        }
-        let inner = self.radius * self.hardness;
-        let falloff = if distance <= inner || self.radius <= inner {
-            1.
-        } else {
-            let t = ((self.radius - distance) / (self.radius - inner)).clamp(0., 1.);
-            t * t * (3. - 2. * t)
-        };
-        (edge.min(falloff) * self.alpha * 65535.).round() as u16
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Stroke {
-    last: DocumentPoint,
-    pressure: f32,
-    until_next: f64,
-}
 
 pub struct Brush {
     settings: BrushSettings,
     color: StrokeColor,
-    stroke: Option<Stroke>,
+    is_stroking: bool,
+    stabiliser_settings: StabiliserSettings,
+    stabiliser: Stabiliser,
+    waiting: VecDeque<(StrokeSample, f64, Option<u64>)>,
+    predicted: Vec<(StrokeSample, f64)>,
+    show_pending: bool,
 }
 
 impl Brush {
@@ -117,8 +28,21 @@ impl Brush {
         Self {
             settings,
             color,
-            stroke: None,
+            is_stroking: false,
+            stabiliser_settings: StabiliserSettings::default(),
+            stabiliser: Stabiliser::default(),
+            waiting: VecDeque::new(),
+            predicted: Vec::new(),
+            show_pending: true,
         }
+    }
+
+    pub fn set_show_pending(&mut self, show: bool) {
+        self.show_pending = show;
+    }
+
+    pub fn set_stabiliser(&mut self, settings: StabiliserSettings) {
+        self.stabiliser_settings = settings;
     }
 
     pub fn settings(&self) -> &BrushSettings {
@@ -134,46 +58,74 @@ impl Brush {
     }
 
     pub fn is_stroking(&self) -> bool {
-        self.stroke.is_some()
+        self.is_stroking
     }
 
     fn begin(&mut self, sample: &ToolSample, doc: &mut Document) -> ToolResponse {
-        let opacity = (self.settings.opacity.clamp(0., 1.) * 255.).round() as u8;
-        if !doc.begin_stroke(self.color, opacity) {
-            self.stroke = None;
+        if std::mem::take(&mut self.is_stroking) {
+            self.release(true, doc);
+            doc.submit(OperationKind::Stroke(StrokeOperation::End));
+        }
+        self.waiting.clear();
+        self.predicted.clear();
+        let Some(layer) = doc.active_layer() else {
+            return ToolResponse::Ignored;
+        };
+        if !doc.layer(layer).is_some_and(Layer::is_visible) {
             return ToolResponse::Ignored;
         }
-        let pressure = pressure(sample);
-        doc.stamp(&self.settings.dab(sample.position, pressure));
-        self.stroke = Some(Stroke {
-            last: sample.position,
-            pressure,
-            until_next: self.settings.step(pressure),
-        });
+        let opacity = (self.settings.opacity.clamp(0., 1.) * 255.).round() as u8;
+        let begin = StrokeOperation::Begin {
+            layer,
+            frame: doc.current_frame(),
+            brush: self.settings.normalized(),
+            color: self.color,
+            opacity,
+            selection: doc.selection().cloned(),
+            mask: doc.is_editing_mask(),
+            symmetry: doc.active_symmetry(),
+        };
+        if !doc.submit(OperationKind::Stroke(begin)) {
+            return ToolResponse::Ignored;
+        }
+        self.stabiliser = Stabiliser::new(self.stabiliser_settings);
+        self.waiting.push_back(waiting(sample));
+        self.release(false, doc);
+        self.show(doc);
+        self.is_stroking = true;
         ToolResponse::Changed
     }
 
-    fn extend(&mut self, sample: &ToolSample, doc: &mut Document) {
-        let settings = self.settings;
-        let Some(stroke) = self.stroke.as_mut() else {
+    fn release(&mut self, all: bool, doc: &mut Document) {
+        let mut ready = Vec::new();
+        while let Some(&(sample, view_scale, pending)) = self.waiting.front() {
+            if pending.is_some() && !all {
+                break;
+            }
+            ready.push((sample, view_scale));
+            self.waiting.pop_front();
+        }
+        if ready.is_empty() {
             return;
-        };
-        settings.advance(stroke, sample.position, pressure(sample), |dab| {
-            doc.stamp(dab)
-        });
+        }
+        let samples = self.stabiliser.push(&ready);
+        if !samples.is_empty() {
+            doc.submit(OperationKind::Stroke(StrokeOperation::Samples(samples)));
+        }
     }
 
-    fn predict(&self, predicted: &[ToolSample], doc: &mut Document) {
-        doc.clear_tentative();
-        let Some(mut stroke) = self.stroke else {
+    fn show(&self, doc: &mut Document) {
+        if !self.show_pending {
+            doc.preview_stroke(&[]);
             return;
-        };
-        for sample in predicted {
-            self.settings
-                .advance(&mut stroke, sample.position, pressure(sample), |dab| {
-                    doc.stamp_tentative(dab)
-                });
         }
+        let samples: Vec<_> = self
+            .waiting
+            .iter()
+            .map(|&(sample, view_scale, _)| (sample, view_scale))
+            .chain(self.predicted.iter().copied())
+            .collect();
+        doc.preview_stroke(&self.stabiliser.preview(&samples));
     }
 }
 
@@ -182,32 +134,72 @@ impl Tool for Brush {
         match event {
             ToolEvent::Begin { sample, .. } => self.begin(sample, doc),
             ToolEvent::Update { samples, predicted } => {
-                if self.stroke.is_none() {
+                if !self.is_stroking {
                     return ToolResponse::Ignored;
                 }
-                for sample in samples {
-                    self.extend(sample, doc);
+                self.waiting.extend(samples.iter().map(waiting));
+                self.predicted = predicted.iter().map(stabiliser_input).collect();
+                self.release(false, doc);
+                self.show(doc);
+                ToolResponse::Changed
+            }
+            ToolEvent::Revise(revisions) => {
+                if !self.is_stroking {
+                    return ToolResponse::Ignored;
                 }
-                self.predict(predicted, doc);
+                let mut revised = false;
+                for (id, sample) in revisions {
+                    let entry = self.waiting.iter_mut().find(|entry| entry.2 == Some(*id));
+                    if let Some(entry) = entry {
+                        *entry = waiting(sample);
+                        revised = true;
+                    }
+                }
+                if !revised {
+                    return ToolResponse::Ignored;
+                }
+                self.release(false, doc);
+                self.show(doc);
                 ToolResponse::Changed
             }
             ToolEvent::End => {
-                if self.stroke.take().is_none() {
+                if !std::mem::take(&mut self.is_stroking) {
                     return ToolResponse::Ignored;
                 }
-                doc.end_stroke();
+                self.release(true, doc);
+                self.predicted.clear();
+                let tail = self.stabiliser.finish();
+                if !tail.is_empty() {
+                    doc.submit(OperationKind::Stroke(StrokeOperation::Samples(tail)));
+                }
+                doc.submit(OperationKind::Stroke(StrokeOperation::End));
                 ToolResponse::Changed
             }
             ToolEvent::Cancel => {
-                if self.stroke.take().is_none() {
+                if !std::mem::take(&mut self.is_stroking) {
                     return ToolResponse::Ignored;
                 }
-                doc.cancel_stroke();
+                self.waiting.clear();
+                self.predicted.clear();
+                doc.submit(OperationKind::Stroke(StrokeOperation::Cancel));
                 ToolResponse::Changed
             }
             ToolEvent::Hover(_) | ToolEvent::Leave => ToolResponse::Ignored,
         }
     }
+}
+
+fn waiting(sample: &ToolSample) -> (StrokeSample, f64, Option<u64>) {
+    let (stroke, view_scale) = stabiliser_input(sample);
+    (stroke, view_scale, sample.pending)
+}
+
+fn stabiliser_input(sample: &ToolSample) -> (StrokeSample, f64) {
+    let stroke = StrokeSample {
+        position: sample.position,
+        pressure: pressure(sample),
+    };
+    (stroke, sample.view_scale)
 }
 
 fn pressure(sample: &ToolSample) -> f32 {

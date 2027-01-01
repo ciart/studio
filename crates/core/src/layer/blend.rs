@@ -1,6 +1,6 @@
 use crate::pixel::Bgra8;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BlendMode {
     #[default]
     Normal,
@@ -32,63 +32,86 @@ pub enum BlendMode {
     Luminosity,
 }
 
-fn div255(value: u32) -> u32 {
-    (value + 127) / 255
+impl BlendMode {
+    pub const ALL: [BlendMode; 27] = [
+        BlendMode::Normal,
+        BlendMode::Dissolve,
+        BlendMode::Darken,
+        BlendMode::Multiply,
+        BlendMode::ColorBurn,
+        BlendMode::LinearBurn,
+        BlendMode::DarkerColor,
+        BlendMode::Lighten,
+        BlendMode::Screen,
+        BlendMode::ColorDodge,
+        BlendMode::LinearDodge,
+        BlendMode::LighterColor,
+        BlendMode::Overlay,
+        BlendMode::SoftLight,
+        BlendMode::HardLight,
+        BlendMode::VividLight,
+        BlendMode::LinearLight,
+        BlendMode::PinLight,
+        BlendMode::HardMix,
+        BlendMode::Difference,
+        BlendMode::Exclusion,
+        BlendMode::Subtract,
+        BlendMode::Divide,
+        BlendMode::Hue,
+        BlendMode::Saturation,
+        BlendMode::Color,
+        BlendMode::Luminosity,
+    ];
+
+    pub fn is_composited(self) -> bool {
+        true
+    }
 }
 
 pub(crate) fn multiply_opacity(a: u8, b: u8) -> u8 {
-    div255(a as u32 * b as u32) as u8
+    eight::scale(a, b)
 }
 
-pub fn blend(mode: BlendMode, below: Bgra8, above: Bgra8, opacity: u8) -> Bgra8 {
-    match mode {
-        BlendMode::Normal => normal(below, above, opacity),
-        _ => normal(below, above, opacity),
-    }
+fn dissolve_noise((x, y): (i32, i32)) -> u32 {
+    let mut hash = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+    hash ^= hash >> 15;
+    hash = hash.wrapping_mul(0x2C1B_3C6D);
+    hash ^= hash >> 12;
+    hash = hash.wrapping_mul(0x297A_2D39);
+    hash ^= hash >> 15;
+    hash
 }
 
-fn normal(below: Bgra8, above: Bgra8, opacity: u8) -> Bgra8 {
-    let alpha = div255(above.a as u32 * opacity as u32);
-    if alpha == 0 {
-        return below;
-    }
-    let inverse = 255 - alpha;
-    let channel = |b: u8, a: u8| (div255(a as u32 * alpha) + div255(b as u32 * inverse)) as u8;
-    Bgra8 {
-        b: channel(below.b, above.b),
-        g: channel(below.g, above.g),
-        r: channel(below.r, above.r),
-        a: (alpha + div255(below.a as u32 * inverse)) as u8,
-    }
+fn divide_rounded(numerator: i64, denominator: i64) -> i64 {
+    (2 * numerator + denominator).div_euclid(2 * denominator)
 }
 
-pub(crate) fn blend_premultiplied(below: Bgra8, above: Bgra8, opacity: u8) -> Bgra8 {
-    let alpha = div255(above.a as u32 * opacity as u32);
-    if alpha == 0 {
-        return below;
-    }
-    let inverse = 255 - alpha;
-    let channel = |b: u8, a: u8| (div255(a as u32 * opacity as u32) + div255(b as u32 * inverse)) as u8;
-    Bgra8 {
-        b: channel(below.b, above.b),
-        g: channel(below.g, above.g),
-        r: channel(below.r, above.r),
-        a: (alpha + div255(below.a as u32 * inverse)) as u8,
-    }
+pub(crate) mod eight {
+    use super::{BlendMode, divide_rounded, dissolve_noise};
+
+    type Pixel = crate::pixel::Bgra8;
+    type Channel = u8;
+    type Wide = u32;
+    type Signed = i32;
+    const MAX: Wide = 255;
+    const HALF: Wide = MAX / 2;
+
+    include!("blend/math.rs");
 }
 
-pub(crate) fn over_straight(below: Bgra8, above: Bgra8) -> Bgra8 {
-    let alpha = above.a as u32;
-    if alpha == 0 {
-        return below;
-    }
-    let below_alpha = div255(below.a as u32 * (255 - alpha));
-    let total = alpha + below_alpha;
-    let channel = |b: u8, a: u8| ((a as u32 * alpha + b as u32 * below_alpha + total / 2) / total) as u8;
-    Bgra8 {
-        b: channel(below.b, above.b),
-        g: channel(below.g, above.g),
-        r: channel(below.r, above.r),
-        a: total as u8,
-    }
+pub(crate) mod sixteen {
+    use super::{BlendMode, divide_rounded, dissolve_noise};
+
+    type Pixel = crate::pixel::Bgra16;
+    type Channel = u16;
+    type Wide = u64;
+    type Signed = i64;
+    const MAX: Wide = 65535;
+    const HALF: Wide = MAX / 2;
+
+    include!("blend/math.rs");
+}
+
+pub fn blend(mode: BlendMode, below: Bgra8, above: Bgra8, opacity: u8, clip: bool, position: (i32, i32)) -> Bgra8 {
+    eight::blend(mode, below, above, opacity, clip, position)
 }

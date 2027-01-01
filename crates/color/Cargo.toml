@@ -1,0 +1,14 @@
+[package]
+name = "studio-color"
+description = "Ciart Studio color management"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+studio-core.workspace = true
+bytemuck.workspace = true
+lcms2 = { version = "6.3", features = ["static"] }
+
+[dev-dependencies]
+lcms2 = "6.3"

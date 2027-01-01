@@ -1,0 +1,9 @@
+[package]
+name = "studio-psd"
+description = "PSD/PSB reader ported from psd-tools"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+flate2 = "1"
