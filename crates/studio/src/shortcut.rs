@@ -88,6 +88,7 @@ pub struct ShortcutManager {
     invalid: Vec<InvalidShortcut>,
     pressed: Vec<(Trigger, HoldTarget)>,
     frozen: bool,
+    base: Vec<KeyBinding>,
 }
 
 impl Global for ShortcutManager {}
@@ -263,6 +264,7 @@ pub fn init(cx: &mut App) {
         invalid,
         pressed: Vec::new(),
         frozen: false,
+        base: cx.key_bindings().borrow().bindings().cloned().collect(),
     });
     for entry in &cx.global::<ShortcutManager>().invalid {
         eprintln!(
@@ -544,7 +546,7 @@ fn binding(
 
 fn apply(cx: &mut App) {
     let os = cx.platform_info().os;
-    let mut bindings = Vec::new();
+    let mut bindings = cx.global::<ShortcutManager>().base.clone();
     for shortcut in &cx.global::<ShortcutManager>().shortcuts {
         let (Trigger::Keystroke(keystroke), ShortcutTarget::Command { action, data }) =
             (&shortcut.trigger, &shortcut.target)
