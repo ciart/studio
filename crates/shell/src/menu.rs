@@ -1,6 +1,6 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, DispatchPhase, ElementId, Entity, HitboxBehavior, InteractiveElement,
+    Action, Anchor, AnyElement, App, Menu as PlatformMenu, MenuItem as PlatformMenuItem, DispatchPhase, ElementId, Entity, HitboxBehavior, InteractiveElement,
     IntoElement, LongPressEvent, MouseButton,
     ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful, StatefulInteractiveElement,
     StyleRefinement, Styled, TouchPhase, Window, canvas, div, px, Div,
@@ -51,6 +51,189 @@ fn menu_panel(items: Vec<MenuItem>, state: Entity<PopoverState>) -> impl IntoEle
                     (item.handler)(window, cx);
                 })
         }))
+}
+
+fn shortcut_text(action: &dyn Action, window: &Window, cx: &App) -> Option<SharedString> {
+    let binding = window.highest_precedence_binding_for_action(action, cx)?;
+    let os = cx.platform_info().os;
+    Some(
+        binding
+            .keystrokes()
+            .iter()
+            .map(|keystroke| keystroke.display(os).to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into(),
+    )
+}
+
+fn platform_menu_rows(
+    items: Vec<PlatformMenuItem>,
+    menu_disabled: bool,
+    state: &Entity<PopoverState>,
+    window: &Window,
+    cx: &App,
+    rows: &mut Vec<AnyElement>,
+) {
+    #[allow(deprecated)]
+    for item in items {
+        let index = rows.len();
+        match item {
+            PlatformMenuItem::Separator => rows.push(
+                div()
+                    .h(px(1.))
+                    .my(px(4.))
+                    .bg(colors().border)
+                    .into_any_element(),
+            ),
+            PlatformMenuItem::Submenu(menu) => {
+                rows.push(
+                    div()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_color(colors().muted_foreground)
+                        .child(menu.name)
+                        .into_any_element(),
+                );
+                platform_menu_rows(menu.items, menu_disabled || menu.disabled, state, window, cx, rows);
+            }
+            PlatformMenuItem::SystemMenu(_) => {}
+            PlatformMenuItem::Action {
+                name,
+                action,
+                checked,
+                disabled,
+                ..
+            } => {
+                let enabled =
+                    !menu_disabled && !disabled && window.is_action_available(action.as_ref(), cx);
+                let shortcut = shortcut_text(action.as_ref(), window, cx);
+                let state = state.clone();
+                rows.push(
+                    div()
+                        .id(index)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(radius())
+                        .when(!enabled, |row| row.text_color(colors().muted_foreground))
+                        .when(enabled, |row| {
+                            row.cursor_pointer()
+                                .hover(|style| style.bg(colors().accent))
+                                .on_click(move |_, window, cx| {
+                                    state.update(cx, |state, cx| state.dismiss(window, cx));
+                                    window.dispatch_action(action.boxed_clone(), cx);
+                                })
+                        })
+                        .child(div().w(px(12.)).flex_none().when(checked, |el| el.child("✓")))
+                        .child(div().flex_1().child(name))
+                        .children(shortcut.map(|shortcut| {
+                            div()
+                                .pl(px(16.))
+                                .text_color(colors().muted_foreground)
+                                .child(shortcut)
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+}
+
+fn platform_menu_panel(
+    menu: PlatformMenu,
+    state: Entity<PopoverState>,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    let mut rows = Vec::new();
+    platform_menu_rows(menu.items, menu.disabled, &state, window, cx, &mut rows);
+    div()
+        .id("menu-bar-panel")
+        .min_w(px(200.))
+        .p(px(4.))
+        .flex()
+        .flex_col()
+        .bg(colors().surface)
+        .border_1()
+        .border_color(colors().border)
+        .rounded(radius())
+        .children(rows)
+}
+
+#[derive(IntoElement)]
+pub struct MenuBar {
+    menus: Vec<PlatformMenu>,
+}
+
+impl MenuBar {
+    pub fn new(menus: Vec<PlatformMenu>) -> Self {
+        Self { menus }
+    }
+}
+
+impl RenderOnce for MenuBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let current = window.use_keyed_state("menu-bar-open", cx, |_, _| None::<usize>);
+        let open_index = *current.read(cx);
+        div()
+            .id("menu-bar")
+            .occlude()
+            .h_full()
+            .flex()
+            .items_center()
+            .children(self.menus.into_iter().enumerate().map(|(index, menu)| {
+                let open = open_index == Some(index);
+                let trigger = div()
+                    .id(("menu-bar-trigger", index))
+                    .h(px(26.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(radius())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colors().accent))
+                    .when(open, |el| el.bg(colors().accent))
+                    .on_hover({
+                        let current = current.clone();
+                        move |hovered, _, cx| {
+                            current.update(cx, |current, cx| {
+                                if *hovered && current.is_some_and(|open| open != index) {
+                                    *current = Some(index);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .child(menu.name.clone());
+                Popover::new(("menu-bar", index))
+                    .anchor(Anchor::TopLeft)
+                    .offset(px(4.))
+                    .open(open)
+                    .on_open_change({
+                        let current = current.clone();
+                        move |open, _, cx| {
+                            current.update(cx, |current, cx| {
+                                if *open {
+                                    *current = Some(index);
+                                } else if *current == Some(index) {
+                                    *current = None;
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .trigger(Trigger {
+                        child: trigger.into_any_element(),
+                        open: false,
+                    })
+                    .content(move |_, window, cx| {
+                        platform_menu_panel(menu, cx.entity(), window, cx)
+                    })
+            }))
+    }
 }
 
 #[derive(IntoElement)]

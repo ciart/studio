@@ -372,7 +372,7 @@ impl ImageMenu {
 
 impl Render for ImageMenu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if cfg!(any(target_os = "ios", target_os = "macos")) {
+        if cfg!(any(target_os = "ios", target_os = "macos", target_os = "windows")) {
             return div().children(self.dialog(cx)).into_any_element();
         }
         let entity = cx.entity().downgrade();

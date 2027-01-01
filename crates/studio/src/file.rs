@@ -52,7 +52,7 @@ pub fn refresh_cloud(cx: &mut App) {
     .detach();
 }
 
-fn install_menus(cx: &mut App) {
+pub fn install_menus(cx: &mut App) {
     cx.set_menus([
         Menu::new("Ciart Studio").items([MenuItem::action("Quit Ciart Studio", Quit)]),
         Menu::new("File").items([
@@ -78,7 +78,9 @@ fn install_menus(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Proof Colors…", ProofColors),
             MenuItem::action("Stop Proofing", StopProofing),
-        ]),
+        ]
+        .into_iter()
+        .chain(crate::menu_bar::view_items(cx))),
         Menu::new("Layer").items(
             crate::adjustment_menu::menu_items()
                 .into_iter()
@@ -158,6 +160,7 @@ pub fn prompt_open(cx: &mut App) {
         directories: false,
         multiple: true,
         prompt: Some("Open".into()),
+        starting_directory: None,
     });
     cx.spawn(async move |cx| {
         let paths: Vec<PathBuf> = match paths.await {

@@ -16,6 +16,7 @@ mod adjustment_menu;
 mod effect_menu;
 mod image_tiles;
 mod local;
+mod menu_bar;
 mod panels;
 mod palettes;
 mod pen;
@@ -51,6 +52,7 @@ fn main() {
         room::init(cx);
         direct::init(cx);
         documents::init(cx);
+        menu_bar::init(cx);
         file::init(cx);
         export::init(cx);
         proof::init(cx);

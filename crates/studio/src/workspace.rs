@@ -14,6 +14,7 @@ use studio_shell::{
     caption,
     dock::{self, CloseAction, DockPanel, DockSkin, PanelClosed, PanelZone},
     fullscreen::FullscreenTitlebar,
+    menu::MenuBar,
     theme::{colors, font, font_size, radius},
 };
 
@@ -400,6 +401,7 @@ impl Render for Workspace {
         #[cfg(target_os = "macos")]
         studio_shell::mac::attach_dock_buttons(window);
         let native_titlebar = cfg!(target_os = "macos");
+        let menu_bar = crate::menu_bar::shown(cx);
 
         div()
             .id("workspace-root")
@@ -419,16 +421,26 @@ impl Render for Workspace {
                         .flex()
                         .items_center()
                         .window_control_area(WindowControlArea::Drag)
-                        .child(div().w(px(caption::caption_buttons_width())).flex_none())
                         .child(
                             div()
                                 .flex_1()
+                                .h_full()
                                 .flex()
                                 .items_center()
-                                .justify_center()
-                                .child("Ciart Studio"),
+                                .px(px(6.))
+                                .when(menu_bar, |el| {
+                                    el.child(MenuBar::new(cx.get_menus().unwrap_or_default()))
+                                }),
                         )
-                        .child(caption::caption_buttons(window)),
+                        .when(!menu_bar, |el| el.child(div().flex_none().child("Ciart Studio")))
+                        .child(
+                            div()
+                                .flex_1()
+                                .h_full()
+                                .flex()
+                                .justify_end()
+                                .child(caption::caption_buttons(window)),
+                        ),
                 )
             })
             .child(div().flex_1().min_h(px(0.)).child(self.area.clone()))

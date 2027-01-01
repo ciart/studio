@@ -41,6 +41,7 @@ fn prompt(cx: &mut App) {
         directories: false,
         multiple: false,
         prompt: Some("Proof".into()),
+        starting_directory: None,
     });
     cx.spawn(async move |cx| {
         let path: PathBuf = match paths.await {
