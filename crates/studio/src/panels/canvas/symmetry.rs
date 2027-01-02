@@ -326,9 +326,9 @@ impl CanvasPanel {
             Vec::new()
         };
         window.with_content_mask(Some(ContentMask { bounds, ..Default::default() }), |window| {
-            for (width, paint) in [(3., black().opacity(0.5)), (1., color)] {
-                for (index, (_, end)) in rays.iter().enumerate() {
-                    let mut builder = PathBuilder::stroke(px(if index == 0 && editing { width + 1. } else { width }));
+            for (width, paint) in [(3., black().opacity(0.3)), (1., color)] {
+                for (_, end) in &rays {
+                    let mut builder = PathBuilder::stroke(px(width / scale_factor));
                     builder.move_to(logical(center));
                     builder.line_to(logical(*end));
                     if let Ok(path) = builder.build() {

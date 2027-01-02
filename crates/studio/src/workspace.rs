@@ -409,6 +409,11 @@ impl Render for Workspace {
         studio_shell::mac::attach_dock_buttons(window);
         let native_titlebar = cfg!(target_os = "macos");
         let menu_bar = crate::menu_bar::shown(cx);
+        let controls = window.insets().window_controls;
+        let viewport_width = window.viewport_size().width;
+        let controls_lead = !controls.is_empty() && controls.center().x < viewport_width / 2.;
+        let titlebar_height =
+            if controls.is_empty() { px(38.) } else { controls.top() + controls.bottom() };
 
         div()
             .id("workspace-root")
@@ -424,7 +429,7 @@ impl Render for Workspace {
                 el.child(
                     div()
                         .id("titlebar")
-                        .h(px(38.))
+                        .h(titlebar_height)
                         .flex_none()
                         .flex()
                         .items_center()
@@ -436,6 +441,7 @@ impl Render for Workspace {
                                 .flex()
                                 .items_center()
                                 .px(px(6.))
+                                .when(controls_lead, |el| el.pl(controls.right()))
                                 .when(menu_bar, |el| {
                                     el.child(MenuBar::new(cx.get_menus().unwrap_or_default()))
                                 }),
@@ -447,6 +453,9 @@ impl Render for Workspace {
                                 .h_full()
                                 .flex()
                                 .justify_end()
+                                .when(!controls.is_empty() && !controls_lead, |el| {
+                                    el.pr(viewport_width - controls.left())
+                                })
                                 .child(caption::caption_buttons(window)),
                         ),
                 )

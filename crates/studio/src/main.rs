@@ -35,8 +35,8 @@ mod workspace;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, point, px,
-    size,
+    App, AppContext, Bounds, TaskExt as _, TitlebarOptions, WindowAppearance, WindowBounds, WindowOptions,
+    point, px, size,
 };
 use gpui_platform::application;
 
@@ -83,6 +83,9 @@ fn main() {
             None => design,
         };
         let bounds = Bounds::centered(None, window_size, cx);
+        if cfg!(target_os = "ios") {
+            cx.set_window_appearance(Some(WindowAppearance::Dark));
+        }
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
