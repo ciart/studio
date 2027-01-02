@@ -233,16 +233,16 @@ async fn receive_all(document: &Entity<Document>, cx: &mut AsyncApp) -> Result<(
         let view = cx.update(|cx| room::direct_view(document, cx)).context("방 없음")?;
         let value = cloud::call_json(cx, Method::GET, &format!("documents/{}/direct/ops?after={}", view.id, view.seq), None)
             .await?;
-        let head = value["head"].as_u64().unwrap_or(0);
+        let head = cloud::whole(&value["head"]).unwrap_or(0);
         let ops = value["ops"].as_array().context("ops 형식이 다름")?.clone();
-        match ops.first().and_then(|op| op["seq"].as_u64()) {
+        match ops.first().and_then(|op| cloud::whole(&op["seq"])) {
             Some(first) if first != view.seq + 1 => return Err(BEHIND.into()),
             None if head > view.seq => return Err(BEHIND.into()),
             _ => {}
         }
         for op in &ops {
-            let seq = op["seq"].as_u64().context("seq 없음")?;
-            let participant = op["participant"].as_u64().context("participant 없음")? as u32;
+            let seq = cloud::whole(&op["seq"]).context("seq 없음")?;
+            let participant = cloud::whole(&op["participant"]).context("participant 없음")? as u32;
             let data = op["data"].as_str().context("data 없음")?.to_owned();
             let front = cx.update(|cx| room::direct_view(document, cx)).and_then(|view| view.front);
             let mine = participant == me && front.as_deref() == Some(data.as_str());
@@ -281,7 +281,7 @@ async fn push(cx: &AsyncApp, id: &str, base: u64, participant: u32, actions: usi
         bail!("{path}: {status} {}", String::from_utf8_lossy(&response));
     }
     let value: serde_json::Value = serde_json::from_slice(&response)?;
-    value["seq"].as_u64().context("seq 없음")
+    cloud::whole(&value["seq"]).context("seq 없음")
 }
 
 async fn revise(document: &Entity<Document>, cx: &mut AsyncApp) -> Result<()> {
@@ -314,7 +314,7 @@ pub async fn open_fresh(id: &str, cx: &mut AsyncApp) -> Result<WeakEntity<Docume
         Some(serde_json::json!({ "device": device })),
     )
     .await?;
-    let participant = value["participant"].as_u64().context("participant 없음")? as u32;
+    let participant = cloud::whole(&value["participant"]).context("participant 없음")? as u32;
     let (revision, tiles) = cloud::stored_revision(cx, id, &format!("documents/{id}/direct/base")).await?;
     let me = Participant(participant);
     let loading = revision.clone();

@@ -127,6 +127,12 @@ pub(crate) async fn call(
     Ok((response.status(), body))
 }
 
+pub(crate) fn whole(value: &serde_json::Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_f64().filter(|value| *value >= 0. && value.fract() == 0.).map(|value| value as u64))
+}
+
 pub(crate) async fn call_json(
     cx: &AsyncApp,
     method: Method,

@@ -43,7 +43,7 @@ async fn room_head(env: &Env, document: &str) -> Result<i64> {
 }
 
 async fn pull(env: &Env, document: &str, after: i64) -> Result<Response> {
-    #[derive(Deserialize, serde::Serialize)]
+    #[derive(Deserialize)]
     struct Row {
         seq: f64,
         participant: f64,
@@ -66,7 +66,7 @@ async fn pull(env: &Env, document: &str, after: i64) -> Result<Response> {
             break;
         }
         bytes += row.data.len();
-        ops.push(row);
+        ops.push(serde_json::json!({ "seq": row.seq as i64, "participant": row.participant as i64, "data": row.data }));
     }
     json(
         &serde_json::json!({ "head": room_head(env, document).await?, "ops": ops, "more": more || full }),
@@ -118,7 +118,7 @@ async fn push(env: &Env, document: &str, body: serde_json::Value) -> Result<Resp
         .first(None)
         .await?;
     match row {
-        Some(row) => json(&serde_json::json!({ "seq": row.seq }), 200),
+        Some(row) => json(&serde_json::json!({ "seq": row.seq as i64 }), 200),
         None => fail(409, "already imported"),
     }
 }
@@ -149,7 +149,7 @@ async fn participant(env: &Env, document: &str, user: &User, body: serde_json::V
     let Some(row) = row else {
         return fail(500, "participant not recorded");
     };
-    json(&serde_json::json!({ "participant": row.number }), 200)
+    json(&serde_json::json!({ "participant": row.number as i64 }), 200)
 }
 
 async fn missing(env: &Env, document: &str, body: serde_json::Value) -> Result<Response> {
