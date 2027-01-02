@@ -25,6 +25,7 @@ use crate::{
     file_menu::FileMenu,
     image_menu::ImageMenu,
     panels::PanelKind,
+    settings::SettingsDialog,
 };
 
 pub struct Workspace {
@@ -35,6 +36,7 @@ pub struct Workspace {
     image_menu: Entity<ImageMenu>,
     adjustment_menu: Entity<AdjustmentMenu>,
     effect_menu: Entity<EffectMenu>,
+    settings: Entity<SettingsDialog>,
     canvases: Vec<(Entity<DockPanel>, Entity<Document>)>,
     close_prompt: Option<(SharedString, CloseAction)>,
     _drop_rules: Subscription,
@@ -138,6 +140,7 @@ impl Workspace {
             image_menu: cx.new(|_| ImageMenu::new()),
             adjustment_menu: cx.new(|_| AdjustmentMenu::new()),
             effect_menu: cx.new(|_| EffectMenu::new()),
+            settings: cx.new(|_| SettingsDialog::new()),
             canvases,
             close_prompt: None,
             _documents: cx.observe_global_in::<DocumentManager>(window, Self::open_canvases),
@@ -163,6 +166,10 @@ impl Workspace {
     pub fn show_effect_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.effect_menu
             .update(cx, |menu, cx| menu.show_settings(window, cx));
+    }
+
+    pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.update(cx, |settings, cx| settings.show(cx));
     }
 
     fn open_canvases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -406,6 +413,7 @@ impl Render for Workspace {
         div()
             .id("workspace-root")
             .size_full()
+            .on_pen_gesture(crate::settings::pen_gesture)
             .bg(colors().background)
             .font_family(font())
             .text_size(font_size())
@@ -462,6 +470,7 @@ impl Render for Workspace {
                             .child(self.image_menu.clone())
                             .child(self.adjustment_menu.clone())
                             .child(self.effect_menu.clone())
+                            .child(self.settings.clone())
                             .child("Size: 128, 128 - Cursor: 13, 29"),
                     )
             )

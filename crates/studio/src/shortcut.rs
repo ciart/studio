@@ -12,6 +12,7 @@ use crate::{
     clipboard::{CopyPixels, PastePixels},
     documents::{Redo, Undo},
     file::{NewDocument, OpenFile, Quit},
+    settings::OpenSettings,
     tools::ToolManager,
 };
 
@@ -326,6 +327,7 @@ fn defaults(os: OperatingSystem) -> Vec<Shortcut> {
         [
             ("secondary-n", command(NewDocument::name_for_type())),
             ("secondary-o", command(OpenFile::name_for_type())),
+            ("secondary-,", command(OpenSettings::name_for_type())),
             ("secondary-z", command(Undo::name_for_type())),
             ("secondary-shift-z", command(Redo::name_for_type())),
             ("secondary-c", command(CopyPixels::name_for_type())),

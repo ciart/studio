@@ -12,6 +12,7 @@ use crate::{
     clipboard::{CopyPixels, PastePixels},
     export::{ExportPng, ExportSrgbPng},
     proof::{ProofColors, StopProofing},
+    settings::OpenSettings,
     documents::{self, DocumentManager, Redo, Undo},
     timelapse::PlayTimelapse,
     workspace::Workspace,
@@ -54,7 +55,11 @@ pub fn refresh_cloud(cx: &mut App) {
 
 pub fn install_menus(cx: &mut App) {
     cx.set_menus([
-        Menu::new("Ciart Studio").items([MenuItem::action("Quit Ciart Studio", Quit)]),
+        Menu::new("Ciart Studio").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Ciart Studio", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("New…", NewDocument),
             MenuItem::action("Open…", OpenFile),

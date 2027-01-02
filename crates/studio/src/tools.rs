@@ -140,6 +140,7 @@ impl Hsva {
 pub struct ToolManager {
     temporary: Vec<HoldTarget>,
     current: ToolKind,
+    before_eraser: ToolKind,
     brush: Brush,
     next_brush: Option<BrushSettings>,
     eraser: Brush,
@@ -167,6 +168,7 @@ impl ToolManager {
         Self {
             temporary: Vec::new(),
             current: ToolKind::Brush,
+            before_eraser: ToolKind::Brush,
             brush: Brush::new(BrushSettings::default(), StrokeColor::Paint(Hsva::BLACK.bgra8())),
             next_brush: None,
             eraser: Brush::new(BrushSettings::default(), StrokeColor::Erase),
@@ -313,6 +315,15 @@ impl ToolManager {
 
     pub fn set_current(&mut self, tool: ToolKind) {
         self.current = tool;
+    }
+
+    pub fn toggle_eraser(&mut self) {
+        if self.current == ToolKind::Eraser {
+            self.current = self.before_eraser;
+        } else {
+            self.before_eraser = self.current;
+            self.current = ToolKind::Eraser;
+        }
     }
 
     pub fn current(&self) -> ToolKind {

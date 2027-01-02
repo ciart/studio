@@ -24,6 +24,7 @@ mod presets;
 mod proof;
 mod psd;
 mod room;
+mod settings;
 mod settings_sync;
 mod shortcut;
 mod timelapse;
@@ -67,6 +68,7 @@ fn main() {
         color_history::init(cx);
         clipboard::init(cx);
         shortcut::init(cx);
+        settings::init(cx);
         settings_sync::init(cx);
         timelapse::init(cx);
         let design = size(px(1512.), px(982.));
