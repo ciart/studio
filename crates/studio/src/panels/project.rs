@@ -2,12 +2,18 @@ use std::{collections::HashMap, sync::Arc};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Render, SharedString, StyledImage as _, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, img, px,
+    AnyElement, AppContext as _, Context, Entity, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement,
+    MouseButton, ObjectFit, ParentElement, Render, SharedString, StyledImage as _, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, img, px,
 };
-use gpui_base::Button;
-use studio_shell::theme::{colors, radius};
+use gpui_base::{
+    Button,
+    input::{Input, InputBase, InputEvent, InputState},
+};
+use studio_shell::{
+    menu::ContextMenu,
+    theme::{colors, radius},
+};
 
 use crate::{
     auth,
@@ -17,8 +23,15 @@ use crate::{
     room::{self, Opening, Rooms, Status, Uploads},
 };
 
+struct Renaming {
+    id: String,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
 pub struct ProjectPanel {
     thumbnails: HashMap<String, (u64, Option<Arc<Image>>)>,
+    renaming: Option<Renaming>,
     _observers: Vec<Subscription>,
 }
 
@@ -26,6 +39,7 @@ impl ProjectPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             thumbnails: HashMap::new(),
+            renaming: None,
             _observers: vec![
                 cx.observe_global::<auth::Session>(|_, cx| cx.notify()),
                 cx.observe_global::<auth::SignIn>(|_, cx| cx.notify()),
@@ -71,6 +85,71 @@ impl ProjectPanel {
             })
             .detach();
         }
+    }
+
+    fn start_renaming(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.commit_rename(cx);
+            }
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.renaming = Some(Renaming {
+            id,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        let title = renaming.input.read(cx).value().trim().to_owned();
+        let unchanged = cx
+            .global::<CloudList>()
+            .0
+            .iter()
+            .any(|document| document.id == renaming.id && document.title == title);
+        if !title.is_empty() && !unchanged {
+            room::rename(renaming.id, title, cx);
+        }
+        cx.notify();
+    }
+
+    fn rename_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let renaming = self.renaming.as_ref()?;
+        let input = renaming.input.clone();
+        Some(
+            row()
+                .child(div().child("이름 바꾸기"))
+                .child(
+                    InputBase::new("project-rename-input")
+                        .flex_1()
+                        .min_w(px(120.))
+                        .h(px(24.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .rounded(radius())
+                        .border_1()
+                        .border_color(colors().input)
+                        .styles(|styles| styles.focused(|style| style.border_color(colors().ring)))
+                        .on_mouse_down(MouseButton::Left, {
+                            let input = input.clone();
+                            move |_, window, cx| input.update(cx, |input, cx| input.focus(window, cx))
+                        })
+                        .child(Input::new(&input)),
+                )
+                .child(button("project-rename-save", "저장").on_click(cx.listener(|this, _, _, cx| this.commit_rename(cx))))
+                .child(button("project-rename-cancel", "취소").on_click(cx.listener(|this, _, _, cx| {
+                    this.renaming = None;
+                    cx.notify();
+                })))
+                .into_any_element(),
+        )
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
@@ -147,8 +226,10 @@ impl ProjectPanel {
         } else {
             "현재 문서 올리기"
         };
-        let opening = &cx.global::<Opening>().0;
+        let opening = cx.global::<Opening>().0.clone();
         let documents = cx.global::<CloudList>().0.clone();
+        let rename_row = self.rename_row(cx);
+        let panel = cx.entity().downgrade();
         div()
             .flex()
             .flex_col()
@@ -175,6 +256,7 @@ impl ProjectPanel {
             .when_some(failed, |this, failed| {
                 this.child(div().w_full().text_color(colors().destructive).child(failed))
             })
+            .children(rename_row)
             .child(
                 div()
                     .flex()
@@ -195,7 +277,7 @@ impl ProjectPanel {
                             .map(Into::into);
                         let id = document.id.clone();
                         let complete = document.complete;
-                        div()
+                        let tile = div()
                             .id(("project-cloud-document", index))
                             .w(px(76.))
                             .flex()
@@ -232,7 +314,30 @@ impl ProjectPanel {
                                         cx,
                                     ),
                                 }
+                            });
+                        let menu = ContextMenu::new(("project-cloud-menu", index), tile);
+                        let menu = if complete {
+                            let panel = panel.clone();
+                            let id = document.id.clone();
+                            let title = document.title.clone();
+                            menu.item("이름 바꾸기", move |window, cx| {
+                                let (id, title) = (id.clone(), title.clone());
+                                panel
+                                    .update(cx, |this, cx| this.start_renaming(id, title, window, cx))
+                                    .ok();
                             })
+                        } else {
+                            menu
+                        };
+                        let id = document.id.clone();
+                        let title = document.title.clone();
+                        menu.item("지우기", move |window, cx| {
+                            if complete {
+                                room::remove(id.clone(), title.clone(), window, cx)
+                            } else {
+                                room::discard(id.clone(), title.clone(), window, cx)
+                            }
+                        })
                     })),
             )
             .into_any_element()

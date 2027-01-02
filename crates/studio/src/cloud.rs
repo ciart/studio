@@ -259,6 +259,11 @@ pub async fn delete(cx: &AsyncApp, id: &str) -> Result<()> {
     }
 }
 
+pub async fn rename(cx: &AsyncApp, id: &str, title: &str) -> Result<String> {
+    let value = call_json(cx, Method::PATCH, &format!("documents/{id}"), Some(serde_json::json!({ "title": title }))).await?;
+    Ok(value["title"].as_str().context("이름 없음")?.to_owned())
+}
+
 pub async fn put_thumbnail(cx: &AsyncApp, id: &str, png: Vec<u8>) -> Result<()> {
     let path = format!("documents/{id}/thumbnail");
     let (status, body) = call(cx, Method::PUT, &path, Some(("image/png", png))).await?;

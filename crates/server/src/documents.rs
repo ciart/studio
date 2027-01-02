@@ -485,8 +485,8 @@ pub async fn create(mut request: Request, env: &Env, user: &User) -> Result<Resp
     });
     let title = body
         .title
-        .map(|title| title.trim().chars().take(200).collect::<String>())
-        .filter(|title| !title.is_empty())
+        .as_deref()
+        .and_then(clean_title)
         .unwrap_or_else(|| "Untitled".into());
     let valid = |size: Option<f64>| size.filter(|size| size.fract() == 0. && (1. ..=MAX_SIDE).contains(size));
     let (Some(width), Some(height)) = (valid(body.width), valid(body.height)) else {
@@ -555,6 +555,30 @@ async fn require(env: &Env, document: &str, user: &User, minimum: Role) -> Resul
         .filter(|role| *role >= minimum))
 }
 
+#[derive(Deserialize)]
+struct Rename {
+    title: String,
+}
+
+fn clean_title(title: &str) -> Option<String> {
+    Some(title.trim().chars().take(200).collect::<String>()).filter(|title| !title.is_empty())
+}
+
+async fn rename(request: &mut Request, env: &Env, document: &str) -> Result<Response> {
+    let Ok(body) = request.json::<Rename>().await else {
+        return fail(400, "title required");
+    };
+    let Some(title) = clean_title(&body.title) else {
+        return fail(400, "title required");
+    };
+    env.d1("DB")?
+        .prepare("UPDATE documents SET title = ? WHERE id = ?")
+        .bind(&[title.clone().into(), document.into()])?
+        .run()
+        .await?;
+    json(&serde_json::json!({ "title": title }), 200)
+}
+
 async fn delete(env: &Env, document: &str) -> Result<Response> {
     let bucket = env.bucket("BLOBS")?;
     let prefix = format!("docs/{document}/");
@@ -594,7 +618,8 @@ pub async fn route(
     let method = request.method();
     let minimum = match (&method, rest) {
         (Method::Delete, []) => Role::Owner,
-        (Method::Put, ["revisions", _])
+        (Method::Patch, [])
+        | (Method::Put, ["revisions", _])
         | (Method::Post, ["tiles", "missing"])
         | (Method::Put, ["tiles", _])
         | (Method::Post, ["tiles", "batch"])
@@ -612,6 +637,7 @@ pub async fn route(
 
     match (method, rest) {
         (Method::Delete, []) => delete(env, document).await,
+        (Method::Patch, []) => rename(&mut request, env, document).await,
         (Method::Get, []) => {
             let row: Option<DocumentRow> = env
                 .d1("DB")?

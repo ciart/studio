@@ -139,6 +139,10 @@ impl Document {
         &self.title
     }
 
+    pub fn set_title(&mut self, title: String) {
+        self.title = title;
+    }
+
     pub fn builder(title: String, size: DocumentSize) -> DocumentBuilder {
         DocumentBuilder {
             document: Self::new(title, size),

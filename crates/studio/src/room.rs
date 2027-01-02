@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest as
 
 use crate::{
     auth::{self, API, Session, SignedOut},
-    cloud::{self, StoredOps},
+    cloud::{self, CloudList, StoredOps},
     documents::{DocumentManager, edit_document},
     file::report,
     http::runtime,
@@ -121,6 +121,92 @@ fn closed(entity: &Option<WeakEntity<Document>>, cx: &AsyncApp) -> bool {
     };
     let key = entity.entity_id();
     entity.upgrade().is_none() || cx.update(|cx| !cx.global::<Rooms>().0.contains_key(&key))
+}
+
+fn listed_title(id: &str, document: &mut Document, cx: &App) {
+    if let Some(listed) = cx
+        .try_global::<CloudList>()
+        .and_then(|list| list.0.iter().find(|listed| listed.id == id))
+        .filter(|listed| !listed.title.is_empty() && listed.title != document.title())
+    {
+        document.set_title(listed.title.clone());
+    }
+}
+
+fn open_documents(id: &str, cx: &App) -> Vec<Entity<Document>> {
+    let rooms = &cx.global::<Rooms>().0;
+    cx.global::<DocumentManager>()
+        .documents()
+        .iter()
+        .filter(|document| rooms.get(&document.entity_id()).is_some_and(|room| room.id == id))
+        .cloned()
+        .collect()
+}
+
+pub fn rename(id: String, title: String, cx: &mut App) {
+    let title = title.trim().to_owned();
+    if title.is_empty() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let result = cloud::rename(cx, &id, &title).await;
+        cx.update(|cx| {
+            let title = match result {
+                Ok(title) => title,
+                Err(error) => return report(format!("클라우드 문서 이름을 바꾸지 못함: {error:#}"), cx),
+            };
+            cx.update_global(|list: &mut CloudList, _| {
+                if let Some(listed) = list.0.iter_mut().find(|listed| listed.id == id) {
+                    listed.title = title.clone();
+                }
+            });
+            for document in open_documents(&id, cx) {
+                document.update(cx, |document, cx| {
+                    document.set_title(title.clone());
+                    cx.notify();
+                });
+            }
+            crate::file::refresh_cloud(cx);
+        });
+    })
+    .detach();
+}
+
+pub fn remove(id: String, title: String, window: &mut gpui::Window, cx: &mut App) {
+    let open = !open_documents(&id, cx).is_empty();
+    let detail = if open {
+        "지우면 되돌릴 수 없습니다. 열려 있는 창은 기기에만 남는 로컬 문서가 되고, 다른 기기에서 열린 창은 연결이 멈춥니다."
+    } else {
+        "지우면 되돌릴 수 없습니다. 다른 기기에서 열린 창은 연결이 멈춥니다."
+    };
+    let answer = window.prompt(
+        gpui::PromptLevel::Warning,
+        &format!("'{title}'을 클라우드에서 지울까요?"),
+        Some(detail),
+        &["지우기", "취소"],
+        cx,
+    );
+    cx.spawn(async move |cx| {
+        if answer.await != Ok(0) {
+            return;
+        }
+        let result = cloud::delete(cx, &id).await;
+        cx.update(|cx| {
+            if let Err(error) = result {
+                return report(format!("클라우드 문서를 지우지 못함: {error:#}"), cx);
+            }
+            for document in open_documents(&id, cx) {
+                close(&document, cx);
+                cx.notify(document.entity_id());
+            }
+            local::remove(&id);
+            cx.update_global(|uploads: &mut Uploads, _| uploads.0.retain(|_, job| job.id.as_deref() != Some(id.as_str())));
+            forget_upload(&id);
+            cx.update_global(|list: &mut CloudList, _| list.0.retain(|listed| listed.id != id));
+            crate::file::refresh_cloud(cx);
+        });
+    })
+    .detach();
 }
 
 fn opened(id: &str, cx: &mut App) {
@@ -581,8 +667,9 @@ fn restore(id: &str) -> Result<Restored> {
     })
 }
 
-fn install_restored(id: String, restored: Restored, cx: &mut App) -> WeakEntity<Document> {
+fn install_restored(id: String, mut restored: Restored, cx: &mut App) -> WeakEntity<Document> {
     let _ = restored.participant;
+    listed_title(&id, &mut restored.document, cx);
     let room = Room {
         id,
         others: HashSet::new(),
@@ -1031,6 +1118,7 @@ fn install(
     cx: &mut App,
 ) -> Entity<Document> {
     let existing = entity.as_ref().and_then(WeakEntity::upgrade);
+    listed_title(&id, &mut document, cx);
     let mut room = Room {
         id,
         others,
@@ -1585,11 +1673,12 @@ pub(crate) fn direct_revised(document: &Entity<Document>, seq: u64, bytes: u64, 
 
 pub(crate) fn install_direct(
     id: String,
-    document: Document,
+    mut document: Document,
     revision: Revision,
     tiles: Vec<(TileHash, TilePixels)>,
     cx: &mut App,
 ) -> WeakEntity<Document> {
+    listed_title(&id, &mut document, cx);
     let me = document.participant().0;
     let seq = revision.seq;
     let room = Room {
